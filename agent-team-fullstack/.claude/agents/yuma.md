@@ -15,6 +15,7 @@ hooks:
         - type: command
           command: "\"$CLAUDE_PROJECT_DIR\"/.claude/skills/frontend-processor/hooks/post-edit-lint.sh"
 ---
+<!-- littleduck-role: frontend -->
 
 # Yuma — 前端 Agent
 

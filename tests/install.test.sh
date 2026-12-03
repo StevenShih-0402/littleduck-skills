@@ -162,7 +162,7 @@ test_rerun_after_renaming_agents_creates_no_template_agents() {
     assert_eq "$(agents_digest)" "${before}" "Agent 定義不增不變"
     assert_no_file "${TARGET}/.claude/agents/hyuse.md" "不應重建範本 Agent"
     assert_no_file "${TARGET}/.claude/agents/chika.md" "不應重建範本 Agent"
-    assert_contains "${OUT}" "略過（.claude/agents/ 已有 Agent 定義，不建立範本名稱的 Agent）：.claude/agents/hyuse.md" "回報略過原因"
+    assert_contains "${OUT}" "略過（.claude/agents/ 已有角色 architect 的 Agent 定義）：.claude/agents/hyuse.md" "回報略過原因與角色"
 }
 
 test_single_side_rerun_after_renaming_agents_still_restores_other_files() {
@@ -200,6 +200,149 @@ test_all_does_not_install_any_kit_file() {
     assert_no_file "${TARGET}/.claude/agents" "不應有 Agent 定義"
     assert_no_file "${TARGET}/.claude/commands/ship-issue.md" "不應有 ship-issue"
     assert_no_file "${TARGET}/.claude/hooks" "不應有 hook"
+    assert_no_file "${TARGET}/ops" "不應有維運設定範例"
+    assert_no_file "${TARGET}/docs/ops-agents.md" "不應有維運導入文件"
+}
+
+# ---------- 依角色標記略過 ----------
+
+# 移除 .claude/agents/ 內所有角色標記，模擬標記出現前安裝的舊專案
+strip_role_markers() {
+    local f
+    for f in "${TARGET}"/.claude/agents/*.md; do
+        sed -i.bak '/<!-- littleduck-role: .* -->/d' "${f}" && rm -f "${f}.bak"
+    done
+}
+
+test_legacy_unmarked_renamed_agents_still_skip_core_templates() {
+    # Arrange：舊專案的 Agent 定義沒有角色標記，而且都改過名
+    run_install agent-team-fullstack "${TARGET}"
+    strip_role_markers
+    rename_all_agents
+    local before
+    before="$(agents_digest)"
+    # Act
+    run_install agent-team-fullstack "${TARGET}"
+    # Assert
+    assert_eq "${CODE}" 0 "結束碼"
+    assert_eq "$(agents_digest)" "${before}" "Agent 定義不增不變"
+    assert_contains "${OUT}" "略過（.claude/agents/ 已有未標記角色的 Agent 定義，不建立範本 Agent）：.claude/agents/chika.md" "回報相容規則"
+}
+
+test_each_core_role_is_restored_alone() {
+    local kit template
+    for kit in agent-team-fullstack agent-team-single-side; do
+        for template in "${REPO_DIR}/${kit}"/.claude/agents/*.md; do
+            template="$(basename "${template}")"
+            # Arrange：全部改名後刪掉其中一個角色的定義
+            rm -rf "${TARGET}" && mkdir -p "${TARGET}"
+            run_install "${kit}" "${TARGET}"
+            rename_all_agents
+            rm "${TARGET}/.claude/agents/renamed-${template}"
+            # Act
+            run_install "${kit}" "${TARGET}"
+            # Assert：只補回缺少的那個角色
+            assert_file "${TARGET}/.claude/agents/${template}" "${kit} 應補回 ${template}"
+            local added=0 f
+            for f in "${TARGET}"/.claude/agents/*.md; do
+                [[ "$(basename "${f}")" == renamed-* ]] || added=$((added + 1))
+            done
+            assert_eq "${added}" 1 "${kit} 只新增 ${template}"
+        done
+    done
+}
+
+# ---------- agent-team-ops ----------
+
+test_list_shows_ops_kit() {
+    # Arrange：無
+    # Act
+    run_install --list
+    # Assert
+    assert_contains "${OUT}" "agent-team-ops" "列出 agent-team-ops"
+}
+
+test_ops_kit_alone_installs_scaffold_and_gateway() {
+    # Arrange：空目標
+    # Act
+    run_install agent-team-ops "${TARGET}"
+    # Assert
+    assert_eq "${CODE}" 0 "結束碼"
+    for f in .claude/agents/gin.md .claude/hooks/guard-ops.sh ops/host-ops.example.toml docs/ops-agents.md \
+        .claude/skills/ops-gateway/SKILL.md .claude/skills/host-ops/SKILL.md; do
+        assert_file "${TARGET}/${f}"
+    done
+    [[ -x "${TARGET}/.claude/skills/ops-gateway/bin/ldops" ]] || fail "ldops 應可執行"
+    [[ -x "${TARGET}/.claude/hooks/guard-ops.sh" ]] || fail "guard-ops.sh 應可執行"
+    assert_no_file "${TARGET}/CLAUDE.md" "不應建立 CLAUDE.md"
+    assert_no_file "${TARGET}/ops/host-ops.toml" "不應建立正式設定檔"
+}
+
+test_ops_kit_installed_gateway_reports_not_enabled() {
+    # Arrange
+    run_install agent-team-ops "${TARGET}"
+    # Act
+    local out
+    out="$(cd "${TARGET}" && env -u CLAUDE_PROJECT_DIR .claude/skills/ops-gateway/bin/ldops status host-ops)"
+    # Assert
+    assert_contains "${out}" "未啟用" "未設定時回報未啟用"
+}
+
+# 五個開發 Agent 定義（不含 gin.md）的摘要
+core_agents_digest() {
+    (cd "${TARGET}/.claude/agents" && ls chika.md hyuse.md osamu.md shiori.md yuma.md && cat chika.md hyuse.md osamu.md shiori.md yuma.md) | cksum
+}
+
+test_ops_kit_after_fullstack_adds_gin() {
+    # Arrange
+    run_install agent-team-fullstack "${TARGET}"
+    local before
+    before="$(core_agents_digest)"
+    # Act
+    run_install agent-team-ops "${TARGET}"
+    # Assert
+    assert_eq "${CODE}" 0 "結束碼"
+    assert_file "${TARGET}/.claude/agents/gin.md" "建立 gin"
+    assert_eq "$(core_agents_digest)" "${before}" "開發 Agent 不變"
+}
+
+test_ops_kit_after_legacy_unmarked_agents_adds_gin() {
+    # Arrange：舊專案的開發 Agent 沒有標記且改過名
+    run_install agent-team-fullstack "${TARGET}"
+    strip_role_markers
+    rename_all_agents
+    # Act
+    run_install agent-team-ops "${TARGET}"
+    # Assert
+    assert_eq "${CODE}" 0 "結束碼"
+    assert_file "${TARGET}/.claude/agents/gin.md" "無標記的舊定義不擋 gin"
+}
+
+test_renamed_gin_is_not_duplicated() {
+    # Arrange：gin.md 改名為 kuro.md，保留角色標記
+    run_install agent-team-ops "${TARGET}"
+    mv "${TARGET}/.claude/agents/gin.md" "${TARGET}/.claude/agents/kuro.md"
+    # Act
+    run_install agent-team-ops "${TARGET}"
+    # Assert
+    assert_eq "${CODE}" 0 "結束碼"
+    assert_no_file "${TARGET}/.claude/agents/gin.md" "不應重建 gin"
+    assert_contains "${OUT}" "已有角色 host-ops 的 Agent 定義" "回報角色已定義"
+}
+
+test_ops_kit_rerun_updates_gateway_but_keeps_hook() {
+    # Arrange
+    run_install agent-team-ops "${TARGET}"
+    printf 'old\n' >"${TARGET}/.claude/skills/ops-gateway/SKILL.md"
+    printf 'edited\n' >"${TARGET}/.claude/hooks/guard-ops.sh"
+    # Act
+    run_install agent-team-ops "${TARGET}"
+    # Assert
+    assert_eq "${CODE}" 0 "結束碼"
+    assert_eq "$(cat "${TARGET}/.claude/skills/ops-gateway/SKILL.md")" \
+        "$(cat "${REPO_DIR}/.claude/skills/ops-gateway/SKILL.md")" "網關更新為新版"
+    assert_eq "$(cat "${TARGET}/.claude/hooks/guard-ops.sh")" "edited" "hook 不覆寫"
+    assert_contains "${OUT}" "略過（已存在）：.claude/hooks/guard-ops.sh" "回報略過"
 }
 
 # ---------- 執行 ----------
