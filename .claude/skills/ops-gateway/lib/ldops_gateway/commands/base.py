@@ -5,9 +5,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
 
+from ..approvals import ApprovalStore
 from ..audit import AuditEntry, AuditLog, default_state_dir
 from ..config import ConfigError, ConfigNotFound, HostConfig, RoleConfig, load_role_config
 from ..masking import Masker
+from ..plans import Plan, PlanError, PlanStore, PlanValidator
 
 
 class CommandError(Exception):
@@ -47,8 +49,27 @@ class GatewayContext:
     def audit_log(self, config: RoleConfig) -> AuditLog:
         return AuditLog(default_state_dir(config.project), self.masker)
 
+    def plan_store(self, config: RoleConfig) -> PlanStore:
+        return PlanStore(default_state_dir(config.project))
+
+    def approval_store(self, config: RoleConfig) -> ApprovalStore:
+        return ApprovalStore(default_state_dir(config.project))
+
+    def load_plan(self, config: RoleConfig, plan_id: str) -> tuple[PlanValidator, Plan]:
+        """載入已存的計畫並以目前設定重新檢查；不合格（含被改動成不合格）一律丟 CommandError。"""
+        validator = PlanValidator(config, self.project_dir)
+        try:
+            plan = validator.build(plan_id, self.plan_store(config).load_text(plan_id))
+        except PlanError as exc:
+            raise CommandError(f"計畫 {plan_id} 無法使用：\n" + bullets(exc.problems)) from exc
+        return validator, plan
+
     def audit(self, config: RoleConfig, **fields) -> None:
         self.audit_log(config).append(AuditEntry(project=config.project, role=config.role, **fields))
+
+
+def bullets(lines: list[str]) -> str:
+    return "\n".join(f"  - {line}" for line in lines)
 
 
 class Command(ABC):

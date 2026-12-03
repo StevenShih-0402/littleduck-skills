@@ -94,3 +94,31 @@ def test_missing_program_reported(tmp_path, monkeypatch):
     # Assert
     assert result.exit_code == 127
     assert "ssh" in result.output
+
+
+def test_ssh_runner_sends_stdin_data_without_putting_it_in_argv(tmp_path, monkeypatch):
+    # Arrange：假 ssh 把 stdin 存進 stdin.txt
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stdin_file = tmp_path / "stdin.txt"
+    args_file = tmp_path / "args.txt"
+    script = bin_dir / "ssh"
+    script.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > '{args_file}'\ncat > '{stdin_file}'\n")
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    # Act
+    result = SshRunner("prod-app", "/srv/myapp").run(["sh", "-c", "cat > x"], stdin_data=b"SECRET_VALUE=abc\n")
+    # Assert
+    assert result.exit_code == 0
+    assert stdin_file.read_bytes() == b"SECRET_VALUE=abc\n"
+    assert "abc" not in args_file.read_text()
+
+
+def test_runner_without_stdin_data_gets_empty_stdin(tmp_path):
+    # Arrange
+    runner = LocalRunner()
+    # Act
+    result = runner.run(["sh", "-c", "cat; echo done"])
+    # Assert：stdin 為空，cat 立即結束
+    assert result.exit_code == 0
+    assert result.output == "done\n"

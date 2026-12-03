@@ -1,6 +1,7 @@
 # .claude/skills/ops-gateway/lib/ldops_gateway/config.py
 # 讀取並驗證專案 ops/<角色>.toml；設定只放「去哪裡、能做什麼」，任何不合規的欄位都讓整份設定失效（fail closed）。
 import ipaddress
+import os
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -29,6 +30,17 @@ class HetznerConfig:
 
 
 @dataclass(frozen=True)
+class SecretsConfig:
+    """秘密值的來源；本版本只支援 repo 外的目錄（source = "dir"），每台主機一份 <path>/<主機>.env。"""
+
+    source: str
+    path: Path
+
+    def env_file_for(self, host: str) -> Path:
+        return self.path / f"{host}.env"
+
+
+@dataclass(frozen=True)
 class HostConfig:
     name: str
     enabled: bool
@@ -53,6 +65,7 @@ class RoleConfig:
     services: dict[str, bool] = field(default_factory=dict)
     extra_l2: tuple[str, ...] = ()
     approval_ttl_minutes: int = 30
+    secrets: SecretsConfig | None = None
 
     def enabled_hosts(self) -> list[HostConfig]:
         return [h for h in self.hosts if h.enabled]
@@ -117,7 +130,21 @@ class _RoleConfigParser:
             services=services,
             extra_l2=tuple(extra_l2),
             approval_ttl_minutes=ttl,
+            secrets=self._parse_secrets(self._data.get("secrets")),
         )
+
+    def _parse_secrets(self, raw) -> SecretsConfig | None:
+        if raw is None:
+            return None
+        if not isinstance(raw, dict):
+            raise ConfigError("secrets 必須是表格")
+        source = self._str(raw, "source", "secrets.source")
+        if source != "dir":
+            raise ConfigError('secrets.source 只支援 "dir"（repo 外的目錄）')
+        path = self._str(raw, "path", "secrets.path")
+        if not path:
+            raise ConfigError("secrets.path 必填（repo 外的目錄）")
+        return SecretsConfig(source=source, path=Path(os.path.expanduser(path)))
 
     def _parse_host(self, name: str, raw) -> HostConfig:
         key = f"hosts.{name}"

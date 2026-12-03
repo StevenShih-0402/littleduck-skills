@@ -26,11 +26,14 @@ class AuditEntry:
     target: str
     argv: list[str]
     tier: str
-    decision: str  # executed | refused
+    decision: str  # executed | refused | saved | approved
     exit_code: int | None = None
     duration_ms: int | None = None
     raw_output: str | None = None
     reason: str = ""
+    plan_id: str | None = None
+    step_id: str | None = None
+    approval_sha256: str | None = None
 
 
 class AuditLog:
@@ -64,6 +67,9 @@ class AuditLog:
                 hashlib.sha256(entry.raw_output.encode("utf-8")).hexdigest() if entry.raw_output is not None else None
             ),
             "reason": self._masker.mask_value(entry.reason),
+            "plan_id": entry.plan_id,
+            "step_id": entry.step_id,
+            "approval_sha256": entry.approval_sha256,
         }
         fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as fh:
