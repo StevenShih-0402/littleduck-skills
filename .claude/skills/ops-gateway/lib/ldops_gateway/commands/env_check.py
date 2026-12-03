@@ -1,18 +1,14 @@
 # .claude/skills/ops-gateway/lib/ldops_gateway/commands/env_check.py
 # ldops env check <主機>：比對 repo 內 env_template 與主機 env_file 的「變數名稱」；主機端只用 sed 回傳名稱，值不離開主機。
-import re
 from pathlib import Path
 
+from ..envfiles import parse_env_names, remote_names_argv, remote_names_from_output
 from ..runners import SshRunner
 from ..tiers import Tier
 from .base import Command, CommandError
 
 ROLE = "host-ops"
 SUBCOMMAND = "env check"
-NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_TEMPLATE_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
-# 主機端只印出 NAME（含 export 前綴的寫法），不印任何值
-SED_SCRIPT = r"s/^[[:space:]]*\(export[[:space:]][[:space:]]*\)\{0,1\}\([A-Za-z_][A-Za-z0-9_]*\)[[:space:]]*=.*/\2/p"
 
 
 class EnvCheckCommand(Command):
@@ -23,12 +19,12 @@ class EnvCheckCommand(Command):
             raise CommandError("用法：ldops env check <主機>", code=2)
         target = args[0]
         config = self.ctx.load_enabled(ROLE)
-        remote = ["sed", "-n", SED_SCRIPT]
+        remote = remote_names_argv("")[:-1]
         host = self.require_host(config, target, SUBCOMMAND, remote)
         if not host.env_template or not host.env_file:
             raise CommandError(f"主機「{target}」需要設定 env_template（repo 內範本）與 env_file（主機上的 .env）")
         template_names = self._template_names(host.env_template)
-        remote = remote + [host.env_file]
+        remote = remote_names_argv(host.env_file)
         result = SshRunner(host.ssh, host.app_dir).run(remote)
         self.ctx.audit(
             config,
@@ -46,7 +42,7 @@ class EnvCheckCommand(Command):
             raise CommandError(
                 f"讀取主機 {host.env_file} 的變數名稱失敗（結束碼 {result.exit_code}）", result.exit_code
             )
-        host_names = {line.strip() for line in result.output.splitlines() if NAME_RE.match(line.strip())}
+        host_names = remote_names_from_output(result.output)
         self._report(target, host.env_template, host.env_file, template_names, host_names)
         return 0
 
@@ -57,12 +53,7 @@ class EnvCheckCommand(Command):
             raise CommandError(f"env_template 必須在專案內：{env_template}")
         if not path.is_file():
             raise CommandError(f"找不到 env_template：{env_template}")
-        names = set()
-        for line in Path(path).read_text(encoding="utf-8").splitlines():
-            match = _TEMPLATE_LINE_RE.match(line)
-            if match:
-                names.add(match.group(1))
-        return names
+        return parse_env_names(Path(path).read_text(encoding="utf-8"))
 
     def _report(self, target: str, template: str, env_file: str, expected: set[str], actual: set[str]) -> None:
         missing = sorted(expected - actual)

@@ -260,6 +260,8 @@ test_list_shows_ops_kit() {
     run_install --list
     # Assert
     assert_contains "${OUT}" "agent-team-ops" "列出 agent-team-ops"
+    run_install
+    assert_contains "${OUT}" "經 /ops 核准後才變更" "用法說明提到核准流程"
 }
 
 test_ops_kit_alone_installs_scaffold_and_gateway() {
@@ -269,7 +271,9 @@ test_ops_kit_alone_installs_scaffold_and_gateway() {
     # Assert
     assert_eq "${CODE}" 0 "結束碼"
     for f in .claude/agents/gin.md .claude/hooks/guard-ops.sh ops/host-ops.example.toml docs/ops-agents.md \
-        .claude/skills/ops-gateway/SKILL.md .claude/skills/host-ops/SKILL.md; do
+        .claude/commands/ops.md .claude/settings.json \
+        .claude/skills/ops-gateway/SKILL.md .claude/skills/host-ops/SKILL.md \
+        .claude/skills/host-ops/references/deploy-first.md; do
         assert_file "${TARGET}/${f}"
     done
     [[ -x "${TARGET}/.claude/skills/ops-gateway/bin/ldops" ]] || fail "ldops 應可執行"
@@ -328,6 +332,19 @@ test_renamed_gin_is_not_duplicated() {
     assert_eq "${CODE}" 0 "結束碼"
     assert_no_file "${TARGET}/.claude/agents/gin.md" "不應重建 gin"
     assert_contains "${OUT}" "已有角色 host-ops 的 Agent 定義" "回報角色已定義"
+}
+
+test_ops_kit_keeps_existing_settings_json() {
+    # Arrange：專案已有自己的 settings.json
+    mkdir -p "${TARGET}/.claude"
+    printf '{"permissions":{"allow":["Bash(npm test)"]}}\n' >"${TARGET}/.claude/settings.json"
+    # Act
+    run_install agent-team-ops "${TARGET}"
+    # Assert
+    assert_eq "${CODE}" 0 "結束碼"
+    assert_eq "$(cat "${TARGET}/.claude/settings.json")" '{"permissions":{"allow":["Bash(npm test)"]}}' "不覆寫既有設定"
+    assert_contains "${OUT}" "略過（已存在）：.claude/settings.json" "回報略過"
+    assert_file "${TARGET}/.claude/commands/ops.md" "仍建立 /ops"
 }
 
 test_ops_kit_rerun_updates_gateway_but_keeps_hook() {

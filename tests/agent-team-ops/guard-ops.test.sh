@@ -83,8 +83,9 @@ test_enabled_allows_agent_side_subcommands() {
     # Act / Assert
     assert_allowed "ldops doctor"
     assert_allowed "ldops secret check github"
-    assert_allowed "ldops plan show r-1"
-    assert_allowed "ldops run r-1 s1"
+    assert_allowed "ldops plan show p-20261203-120000-ab12"
+    assert_allowed "ldops run p-20261203-120000-ab12"
+    assert_allowed "ldops run p-20261203-120000-ab12 --step s2"
     assert_allowed "ldops read production -- docker inspect --format '{{.Name}} user={{.Config.User}}' api"
 }
 
@@ -107,13 +108,30 @@ test_approval_and_change_subcommands_denied() {
     # Arrange
     enable_host_ops
     # Act / Assert
-    assert_denied "ldops approve r-1 s1"
-    assert_denied "ldops plan save"
-    assert_denied "ldops put production deploy/compose.yml@main /srv/myapp/compose.yml"
-    assert_denied "ldops env push production"
+    assert_denied "ldops approve p-20261203-120000-ab12 --step s1"
+    assert_denied "ldops approve p-20261203-120000-ab12 --tier L1"
+    assert_denied "ldops plan save plan.toml"
+    assert_denied "ldops put p-20261203-120000-ab12 s2"
+    assert_denied "ldops env push p-20261203-120000-ab12 s3"
     assert_denied "ldops"
-    run_hook host-ops "ldops approve r-1 s1"
+    run_hook host-ops "ldops approve p-20261203-120000-ab12 --step s1"
     assert_contains "${OUT}" "主對話" "說明核准由主對話處理"
+}
+
+test_run_and_plan_show_require_plan_id() {
+    # Arrange
+    enable_host_ops
+    # Act / Assert
+    assert_denied "ldops run"
+    assert_denied "ldops run r-1 s1"
+    assert_denied "ldops run ../../x"
+    assert_denied "ldops run p-20261203-120000-ab12 --force"
+    assert_denied "ldops run p-20261203-120000-ab12 --step"
+    assert_denied "ldops run p-20261203-120000-ab12 --step s2 --step s3"
+    assert_denied "ldops plan show"
+    assert_denied "ldops plan show ../plans/x"
+    run_hook host-ops "ldops run"
+    assert_contains "${OUT}" "plan id" "說明需要 plan id"
 }
 
 test_chaining_and_redirection_denied() {

@@ -1,5 +1,5 @@
 # tests/ops-gateway/test_cli.py
-# ldops 子指令的流程測試：status、read、env check、audit、doctor，以及本版本尚未提供的子指令。
+# ldops 子指令的流程測試：status、read、env check、audit、doctor，以及本版本尚未提供的子指令（計畫與核准流程見 test_flow.py）。
 import json
 import shlex
 import stat
@@ -156,7 +156,8 @@ def test_read_refuses_l1_without_connecting(env, write_config, capsys):
     err = capsys.readouterr().err
     assert code != 0
     assert "L1" in err
-    assert "核准" in err
+    assert "plan save" in err
+    assert "ldops run" in err
     assert not ssh_args.exists()
     assert audit_records(env)[0]["decision"] == "refused"
 
@@ -381,21 +382,88 @@ def test_doctor_warns_about_bypass_permissions(env, project, write_config, monke
     assert "bypassPermissions" in capsys.readouterr().out
 
 
+def ready_doctor(env, monkeypatch):
+    monkeypatch.setenv("HCLOUD_TOKEN", "x")
+    fake_program(env, "ssh")
+    fake_program(env, "hcloud")
+
+
+def write_settings(project, data, name="settings.json"):
+    (project / ".claude").mkdir(exist_ok=True)
+    (project / ".claude" / name).write_text(json.dumps(data))
+
+
+def test_doctor_warns_when_approve_ask_rule_missing(env, project, write_config, monkeypatch, capsys):
+    # Arrange
+    write_config(BASIC_HOST_OPS)
+    ready_doctor(env, monkeypatch)
+    write_settings(project, {"permissions": {"ask": ["Bash(git push:*)"]}})
+    # Act
+    main(["doctor"])
+    # Assert
+    out = capsys.readouterr().out
+    assert "permissions.ask" in out
+    assert "ldops approve" in out
+
+
+def test_doctor_accepts_approve_ask_rule_in_local_settings(env, project, write_config, monkeypatch, capsys):
+    # Arrange
+    write_config(BASIC_HOST_OPS)
+    ready_doctor(env, monkeypatch)
+    write_settings(project, {"permissions": {"ask": ["Bash(ldops approve:*)"]}}, name="settings.local.json")
+    # Act
+    main(["doctor"])
+    # Assert
+    assert "permissions.ask" not in capsys.readouterr().out
+
+
+def test_doctor_fails_when_secrets_dir_inside_repository(env, project, write_config, monkeypatch, capsys):
+    # Arrange
+    inside = project / "secrets"
+    inside.mkdir()
+    write_config(BASIC_HOST_OPS + f'\n[secrets]\nsource = "dir"\npath = "{inside}"\n')
+    ready_doctor(env, monkeypatch)
+    # Act
+    code = main(["doctor"])
+    # Assert
+    assert code != 0
+    assert "repo 外" in capsys.readouterr().out
+
+
+def test_doctor_checks_secrets_dir_and_file_permissions(env, write_config, monkeypatch, capsys):
+    # Arrange
+    secrets = env["tmp"] / "secrets"
+    secrets.mkdir()
+    env_file = secrets / "production.env"
+    env_file.write_text("DB_PASSWORD=hunter2\n")
+    env_file.chmod(0o644)
+    write_config(BASIC_HOST_OPS + f'\n[secrets]\nsource = "dir"\npath = "{secrets}"\n')
+    ready_doctor(env, monkeypatch)
+    # Act
+    code = main(["doctor"])
+    # Assert
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "✓" in out and "秘密目錄" in out
+    assert "600" in out
+    assert "hunter2" not in out
+
+
+def test_doctor_fails_when_secrets_dir_missing(env, write_config, monkeypatch, capsys):
+    # Arrange
+    write_config(BASIC_HOST_OPS + f'\n[secrets]\nsource = "dir"\npath = "{env["tmp"] / "nope"}"\n')
+    ready_doctor(env, monkeypatch)
+    # Act
+    code = main(["doctor"])
+    # Assert
+    assert code != 0
+    assert "秘密目錄" in capsys.readouterr().out
+
+
 # ---------- 尚未提供 ----------
 
 
-@pytest.mark.parametrize(
-    "argv",
-    [
-        ["plan", "show", "r-1"],
-        ["plan", "save"],
-        ["approve", "r-1", "s1"],
-        ["run", "r-1", "s1"],
-        ["put", "production"],
-        ["env", "push", "production"],
-        ["secret", "check", "github"],
-    ],
-)
+@pytest.mark.parametrize("argv", [["secret", "check", "github"]])
 def test_later_phase_subcommands_are_not_available(env, write_config, argv, capsys):
     # Arrange
     write_config(BASIC_HOST_OPS)

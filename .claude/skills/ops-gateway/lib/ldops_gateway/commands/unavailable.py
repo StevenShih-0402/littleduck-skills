@@ -1,5 +1,5 @@
 # .claude/skills/ops-gateway/lib/ldops_gateway/commands/unavailable.py
-# 之後版本才提供的子指令（核准流程、上傳、外部服務）：先佔住名稱，明確回報尚未提供，避免被誤當成可用。
+# 之後版本才提供的子指令（外部服務的 secret check）：先佔住名稱，明確回報尚未提供，避免被誤當成可用。
 from .base import Command, CommandError
 
 

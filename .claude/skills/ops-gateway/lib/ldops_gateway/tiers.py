@@ -185,13 +185,11 @@ class TierClassifier:
     # ---------- 路徑 ----------
 
     def _resolve(self, path: str) -> str:
-        if path.startswith("~"):
-            return posixpath.normpath(path)
-        return posixpath.normpath(posixpath.join(self._host.app_dir, path))
+        return resolve_host_path(self._host, path)
 
     def _readable(self, path: str) -> bool:
         resolved = self._resolve(path)
-        if any(_inside(resolved, self._resolve(d)) for d in self._host.deny_paths):
+        if is_denied(self._host, resolved):
             return False
         return any(_inside(resolved, self._resolve(r)) for r in self._host.read_paths)
 
@@ -212,6 +210,23 @@ class TierClassifier:
 
 
 # ---------- 工具函式 ----------
+
+
+def resolve_host_path(host: HostConfig, path: str) -> str:
+    """主機上的路徑正規化：相對路徑以 app_dir 為基準；~ 開頭的維持原樣（依遠端帳號解讀）。"""
+    if path.startswith("~"):
+        return posixpath.normpath(path)
+    return posixpath.normpath(posixpath.join(host.app_dir, path))
+
+
+def is_inside(path: str, base: str) -> bool:
+    """path 是否等於 base 或位於其下（兩者都應已正規化）。"""
+    return _inside(path, base)
+
+
+def is_denied(host: HostConfig, resolved: str) -> bool:
+    """已正規化的路徑是否落在主機的 deny_paths 內。"""
+    return any(_inside(resolved, resolve_host_path(host, d)) for d in host.deny_paths)
 
 
 def is_compose(argv: list[str]) -> bool:
@@ -235,6 +250,14 @@ def strip_compose_file(argv: list[str]) -> list[str]:
         out.append(token)
         i += 1
     return out
+
+
+def with_compose_file(argv: list[str], compose_file: str) -> list[str]:
+    """docker compose 指令一律改用設定檔的 compose_file（Agent 不必、也不能自己指定 -f）。"""
+    if not is_compose(argv) or not compose_file:
+        return list(argv)
+    stripped = strip_compose_file(argv)
+    return stripped[:2] + ["-f", compose_file] + stripped[2:]
 
 
 def _compose_sub(argv: list[str]) -> str:

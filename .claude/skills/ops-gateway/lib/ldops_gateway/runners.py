@@ -1,5 +1,5 @@
 # .claude/skills/ops-gateway/lib/ldops_gateway/runners.py
-# 指令執行者：SshRunner 經 SSH 在主機的 app_dir 執行 argv（逐一引號處理），LocalRunner 在本機執行；兩者都不經本機 shell。
+# 指令執行者：SshRunner 經 SSH 在主機的 app_dir 執行 argv（逐一引號處理），LocalRunner 在本機執行；兩者都不經本機 shell，可經 stdin 傳送內容。
 import os
 import shlex
 import subprocess
@@ -23,14 +23,18 @@ class Runner(ABC):
     def build(self, argv: list[str]) -> list[str]:
         """組出實際交給 subprocess 的 argv。"""
 
-    def run(self, argv: list[str], extra_env: dict[str, str] | None = None) -> RunResult:
+    def run(
+        self, argv: list[str], extra_env: dict[str, str] | None = None, stdin_data: bytes | None = None
+    ) -> RunResult:
+        """執行 argv；stdin_data 用來傳送檔案內容（上傳），內容不會出現在命令列。未給時 stdin 為空。"""
         command = self.build(argv)
         env = {**os.environ, **(extra_env or {})}
+        stdin = {"stdin": subprocess.DEVNULL} if stdin_data is None else {"input": stdin_data}
         started = time.monotonic()
         try:
             completed = subprocess.run(
                 command,
-                stdin=subprocess.DEVNULL,
+                **stdin,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 env=env,

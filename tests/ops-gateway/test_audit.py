@@ -112,3 +112,28 @@ def test_env_overrides_state_dir(tmp_path, monkeypatch):
     state = default_state_dir("myapp")
     # Assert
     assert state == tmp_path / "custom"
+
+
+def test_plan_fields_are_written_when_given(tmp_path):
+    # Arrange
+    log = AuditLog(tmp_path / "state")
+    entry = make_entry(subcommand="approve", plan_id="p-20261203-1", step_id="s2", approval_sha256="ab" * 32)
+    # Act
+    log.append(entry)
+    # Assert
+    record = log.read()[0]
+    assert record["plan_id"] == "p-20261203-1"
+    assert record["step_id"] == "s2"
+    assert record["approval_sha256"] == "ab" * 32
+
+
+def test_plan_fields_default_to_null(tmp_path):
+    # Arrange
+    log = AuditLog(tmp_path / "state")
+    # Act
+    log.append(make_entry())
+    # Assert
+    record = log.read()[0]
+    assert record["plan_id"] is None
+    assert record["step_id"] is None
+    assert record["approval_sha256"] is None

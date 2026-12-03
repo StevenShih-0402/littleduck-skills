@@ -4,7 +4,7 @@ import os
 
 from ..config import HostConfig, RoleConfig
 from ..runners import LocalRunner, RunResult, SshRunner
-from ..tiers import Tier, TierClassifier, is_compose, strip_compose_file
+from ..tiers import Tier, TierClassifier, with_compose_file
 from .base import Command, CommandError
 
 ROLE = "host-ops"
@@ -59,14 +59,6 @@ class ReadCommand(Command):
         if tier == Tier.FORBIDDEN.label:
             raise CommandError(f"已拒絕：分級為禁止（{reason}）。網關一律不執行，需要時請 user 手動操作。")
         raise CommandError(
-            f"已拒絕：分級 {tier}（{reason}）。L1／L2 需要核准流程，本版本尚未提供，read 只執行 L0；"
-            "請在計畫中列出這一步，交給 user 手動執行。"
+            f"已拒絕：分級 {tier}（{reason}）。read 只執行 L0；L1／L2 請寫進計畫，"
+            "由主對話 ldops plan save、經 user 核准後再以 ldops run 執行，不要換寫法重試。"
         )
-
-
-def with_compose_file(argv: list[str], compose_file: str) -> list[str]:
-    """docker compose 指令一律改用設定檔的 compose_file（Agent 不必、也不能自己指定 -f）。"""
-    if not is_compose(argv) or not compose_file:
-        return list(argv)
-    stripped = strip_compose_file(argv)
-    return stripped[:2] + ["-f", compose_file] + stripped[2:]
