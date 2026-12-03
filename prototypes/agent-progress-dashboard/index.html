@@ -194,6 +194,7 @@
       <li>「PR 中檢查」無法再分成 CI、<code>/code-review</code>、<code>/security-review</code>，細節請看「最後完成」與「下一步」。</li>
       <li>歸檔（<code>archived</code>）後一律顯示「合併隊列」，分不出合併中、已合併或合併失敗；合併失敗時流程不改階段，卡片會停在這裡。</li>
       <li>「等待審批」只有高風險任務會經過，虛線格代表這一步可能被略過。</li>
+      <li>「維運（PR 前）」「維運（部署）」只有裝了維運 kit、且 tasks.md 有 <code>[OPS:pre]</code>／<code>[OPS:post]</code> 任務的任務會經過，同樣以虛線格表示。負責的是 Replica 或 Gin，依「下一步」指到的維運任務判斷。</li>
       <li>階段值不在對照表中，或找不到狀態區塊時，顯示「無法辨識」並附上原始值，不猜測位置。</li>
     </ul>
   </section>
@@ -201,7 +202,7 @@
 
 <script type="module">
   import { FIXTURES } from "./demo-data.js";
-  import { buildProgress } from "./handoff-status.js";
+  import { buildProgress, roleForStage } from "./handoff-status.js";
 
   // ---- 總覽欄位：同一畫面階段合併計數（開發不分前後端） ----
   const SUMMARY = [
@@ -209,9 +210,11 @@
     { key: "develop", name: "開發", role: "後端／前端 Agent" },
     { key: "integrating", name: "檢查", role: "integrator" },
     { key: "reviewing", name: "PR 前審查", role: "reviewer" },
+    { key: "ops-pre", name: "維運（PR 前）", role: "Replica／Gin" },
     { key: "pr-checking", name: "PR 中檢查", role: "主對話" },
     { key: "awaiting-approval", name: "等待審批", role: "你" },
     { key: "merge-queue", name: "合併隊列", role: "integrator" },
+    { key: "ops-post", name: "維運（部署）", role: "Replica／Gin" },
     { key: "unknown", name: "無法辨識", role: "需要檢查 handoff.md" },
   ];
 
@@ -219,6 +222,8 @@
     String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
 
   const SIDE_LABEL = { backend: "後端", frontend: "前端" };
+  // 維運階段卡片上標示由哪個維運 Agent 負責（範本名稱）
+  const OPS_ROLE_LABEL = { "service-ops": "Replica", "host-ops": "Gin" };
 
   // 需要注意的排前面：無法辨識 → 退回 → 暫停 → 其餘依原順序
   const priority = (p) => (p.stage.key === "unknown" ? 0 : p.pause?.returned ? 1 : p.pause ? 2 : 3);
@@ -258,10 +263,10 @@
     const t = progress.tasks;
     if (!t) return `<dd>無任務清單</dd>`;
     const pct = t.total ? Math.round((t.done / t.total) * 100) : 0;
-    const split =
-      progress.structure === "fullstack"
-        ? `<div class="split">後端 ${t.backend.done}／${t.backend.total} · 前端 ${t.frontend.done}／${t.frontend.total}</div>`
-        : "";
+    const parts = [];
+    if (progress.structure === "fullstack") parts.push(`後端 ${t.backend.done}／${t.backend.total}`, `前端 ${t.frontend.done}／${t.frontend.total}`);
+    if (t.ops.total) parts.push(`維運 ${t.ops.done}／${t.ops.total}`);
+    const split = parts.length ? `<div class="split">${parts.join(" · ")}</div>` : "";
     return `<dd><span class="num">${t.done}／${t.total}</span>（${pct}%）
         <div class="bar" role="img" aria-label="完成 ${pct}%"><span style="width:${pct}%"></span></div>${split}</dd>`;
   }
@@ -276,7 +281,7 @@
     const stageChip =
       stage.key === "unknown"
         ? `<span class="chip unknown">無法辨識</span>`
-        : `<span class="chip">${escapeHtml(stage.label)}${stage.side && progress.structure === "fullstack" ? `・${SIDE_LABEL[stage.side]}` : ""}</span>`;
+        : `<span class="chip">${escapeHtml(stage.label)}${stage.side && progress.structure === "fullstack" ? `・${SIDE_LABEL[stage.side]}` : ""}${stage.phase ? `・${OPS_ROLE_LABEL[roleForStage(stage)]}` : ""}</span>`;
     const pauseChip = pause
       ? pause.returned
         ? `<span class="chip returned">退回 ×${pause.returnCount}</span>`

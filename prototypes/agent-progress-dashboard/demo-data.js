@@ -1,7 +1,7 @@
 // prototypes/agent-progress-dashboard/demo-data.js
 // 卡片看板與 RPG 基地共用的示範資料：照 handoff 範本格式產生的 handoff.md／tasks.md 文字與重播快照
 
-const STAGE_COMMENT = "<!-- proposal | backend | frontend | integrating | reviewing | pr-checking | awaiting-approval | archived -->";
+const STAGE_COMMENT = "<!-- proposal | backend | frontend | integrating | reviewing | ops-pre | pr-checking | awaiting-approval | archived | ops-post -->";
 
 /** 依 handoff 範本格式組出 handoff.md 全文 */
 function handoffText(changeId, s, history = []) {
@@ -29,12 +29,17 @@ function tasksText(items) {
   return ["# Tasks", "", ...items.map(([mark, text]) => `- [${mark}] ${text}`)].join("\n");
 }
 
-/** fullstack 的 tasks.md：be／fe 為各任務是否完成 */
-const fullTasks = (be, fe) =>
+/** fullstack 的 tasks.md：be／fe 為各任務是否完成；ops 為維運任務 [是否完成, 時機, 角色, 內容] */
+const fullTasks = (be, fe, ops = []) =>
   tasksText([
     ...be.map((done, i) => [done ? "x" : " ", `1.${i + 1} [BE] 後端任務 ${i + 1}`]),
     ...fe.map((done, i) => [done ? "x" : " ", `2.${i + 1} [FE] 前端任務 ${i + 1}`]),
+    ...ops.map(([done, phase, role, text], i) => [done ? "x" : " ", `3.${i + 1} [OPS:${phase}][${role}] ${text}`]),
   ]);
+
+/** 示範用的維運任務：PR 前設 CI secret、合併後推 .env 並部署 */
+const opsSecret = (done) => [done, "pre", "service-ops", "github：新增 Actions secret EXPORT_BUCKET_KEY"];
+const opsDeploy = (done) => [done, "post", "host-ops", "production：推送 EXPORT_BUCKET 到 .env、部署並跑健康檢查"];
 
 /** 靜態示範任務：涵蓋每個階段、退回、暫停、無法辨識與 single-side */
 export const FIXTURES = [
@@ -93,15 +98,25 @@ export const FIXTURES = [
     tasks: fullTasks([1], [1, 1, 1]),
   },
   {
+    changeId: "sdp-313-export-bucket", title: "匯出改存物件儲存（PR 前設 CI secret）", structure: "fullstack",
+    handoff: handoffText("sdp-313-export-bucket", { stage: "ops-pre", lastDone: "PR 前審查", next: "3.1", pause: "維運步驟待核准", by: "主對話", at: "2026-11-13 11:40" }),
+    tasks: fullTasks([1, 1], [1], [opsSecret(0), opsDeploy(0)]),
+  },
+  {
+    changeId: "sdp-314-report-mailer", title: "週報寄信（合併後部署）", structure: "single-side", side: "backend",
+    handoff: handoffText("sdp-314-report-mailer", { stage: "ops-post", lastDone: "合併", next: "2.1", by: "主對話", at: "2026-11-13 11:52" }),
+    tasks: tasksText([["x", "1.1 [BE] 寄信排程"], ["x", "1.2 [BE] 單元測試"], [" ", "2.1 [OPS:post][host-ops] production：推送 SMTP_HOST 到 .env、部署並跑健康檢查"]]),
+  },
+  {
     changeId: "sdp-311-legacy-sync", title: "舊系統同步（狀態值寫錯）", structure: "fullstack",
     handoff: handoffText("sdp-311-legacy-sync", { stage: "deploying", lastDone: "?", next: "?", by: "unknown", at: "2026-11-12 18:00" }),
     tasks: undefined,
   },
 ];
 
-/** 重播用的示範任務：依時間排序的 handoff.md／tasks.md 快照，含一次 PR 前審查退回 */
+/** 重播用的示範任務：依時間排序的 handoff.md／tasks.md 快照，含一次 PR 前審查退回與前後兩次維運 */
 const REPLAY_ID = "sdp-312-checkout-flow";
-const replayStep = (status, be, fe) => ({ handoff: handoffText(REPLAY_ID, status), tasks: fullTasks(be, fe) });
+const replayStep = (status, be, fe, ops = [opsSecret(0), opsDeploy(0)]) => ({ handoff: handoffText(REPLAY_ID, status), tasks: fullTasks(be, fe, ops) });
 
 export const REPLAY = {
   changeId: REPLAY_ID,
@@ -121,7 +136,10 @@ export const REPLAY = {
     ),
     replayStep({ stage: "integrating", lastDone: "1.4", next: "osamu 檢查", by: "chika", at: "2026-11-13 15:45" }, [1, 1, 1, 1], [1, 1]),
     replayStep({ stage: "reviewing", lastDone: "檢查（含執行驗證）", next: "PR 前審查第 2 輪", by: "osamu", at: "2026-11-13 15:58" }, [1, 1, 1, 1], [1, 1]),
-    replayStep({ stage: "pr-checking", lastDone: "收尾開 PR", next: "CI、/code-review、/security-review", by: "osamu", at: "2026-11-13 16:10" }, [1, 1, 1, 1], [1, 1]),
-    replayStep({ stage: "archived", lastDone: "歸檔並回寫 Linear", next: "合併（osamu 模擬合併隊列）", by: "osamu", at: "2026-11-13 16:40" }, [1, 1, 1, 1], [1, 1]),
+    replayStep({ stage: "ops-pre", lastDone: "PR 前審查", next: "3.1", pause: "維運步驟待核准", by: "主對話", at: "2026-11-13 16:02" }, [1, 1, 1, 1], [1, 1]),
+    replayStep({ stage: "pr-checking", lastDone: "收尾開 PR", next: "CI、/code-review、/security-review", by: "osamu", at: "2026-11-13 16:10" }, [1, 1, 1, 1], [1, 1], [opsSecret(1), opsDeploy(0)]),
+    replayStep({ stage: "archived", lastDone: "歸檔並回寫 Linear", next: "合併（osamu 模擬合併隊列）", by: "osamu", at: "2026-11-13 16:40" }, [1, 1, 1, 1], [1, 1], [opsSecret(1), opsDeploy(0)]),
+    replayStep({ stage: "ops-post", lastDone: "合併", next: "3.2", by: "主對話", at: "2026-11-13 16:52" }, [1, 1, 1, 1], [1, 1], [opsSecret(1), opsDeploy(0)]),
+    replayStep({ stage: "ops-post", lastDone: "維運（部署）", next: "無", by: "主對話", at: "2026-11-13 17:05" }, [1, 1, 1, 1], [1, 1], [opsSecret(1), opsDeploy(1)]),
   ],
 };
