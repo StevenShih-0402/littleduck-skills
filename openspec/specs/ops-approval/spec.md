@@ -1,0 +1,155 @@
+# ops-approval Specification
+
+## Purpose
+
+維運網關 `ldops` 的計畫、核准與執行流程：維運 Agent 只能提出計畫，user 逐次核准後才由網關執行 L1／L2 步驟，並以雜湊、有效期與一次性核准防止計畫被偷換或重複使用。
+
+## Requirements
+
+### Requirement: Plans are saved only after gateway re-classification
+
+`ldops plan save <file>` SHALL parse a TOML plan of `[[steps]]` (each with `id`, `target`, `action` and the action's fields), re-classify every step with the gateway's own rules, record each step's tier as the stricter of the declared and gateway tier, store the plan in the state directory outside the repository, and print a plan id with every step's tier. A step whose `target` is not an enabled host MUST make the whole plan rejected.
+
+#### Scenario: Plan saved with stricter tier
+
+- **WHEN** a plan declares step `s1` as L0 with `command = ["docker", "compose", "restart", "api"]`
+- **THEN** `plan save` stores `s1` as L1 and prints the plan id with `s1` L1
+
+#### Scenario: Disabled host rejected
+
+- **WHEN** a plan step targets `staging` and `[hosts.staging] enabled = false`
+- **THEN** `plan save` exits non-zero, names `staging`, and stores nothing
+
+### Requirement: Plans with forbidden steps are rejected
+
+`plan save` MUST reject the whole plan when any step is classified forbidden, and `run` MUST refuse a forbidden step even if a stored plan contains one.
+
+#### Scenario: Forbidden step
+
+- **WHEN** a plan contains a step `command = ["docker", "compose", "down", "-v"]`
+- **THEN** `plan save` exits non-zero, names the step and the forbidden reason, and stores nothing
+
+### Requirement: L2 steps must carry diff, verification and rollback
+
+`plan save` MUST reject a plan in which any L2 step lacks a non-empty `diff`, `verify` or `rollback`. `rollback` SHALL be an argv, `"restore"` (file steps only), a list of such actions run in order, or the literal `"none"` together with a non-empty `rollback_note`; any forbidden rollback command MUST make the plan rejected.
+
+#### Scenario: Missing rollback
+
+- **WHEN** an L2 step has `diff` and `verify` but no `rollback`
+- **THEN** `plan save` exits non-zero and names the step and the missing field
+
+### Requirement: plan show prints a stored plan
+
+`ldops plan show <plan-id>` SHALL print every step with its id, target, action, tier, the command or file summary, verification, rollback and approval state (not approved, approved until a time, used, expired), with secrets masked.
+
+#### Scenario: Show after approval
+
+- **WHEN** L1 steps of plan `p-1` are approved and `ldops plan show p-1` is run
+- **THEN** each L1 step shows approved with its expiry time and each L2 step shows not approved
+
+### Requirement: Approval binds to step content, expires and is single-use
+
+`ldops approve` SHALL record, per approved step, the SHA-256 of the step's canonical content, an expiry of now plus `approval_ttl_minutes`, and an unused flag. A step SHALL be executable only while its current content hash equals the approved hash, the approval has not expired and it has not been used.
+
+#### Scenario: Plan changed after approval
+
+- **WHEN** step `s2` is approved and the stored plan file is then edited to change `s2`'s command
+- **THEN** `run` refuses `s2` because the content no longer matches the approval
+
+#### Scenario: Expired approval
+
+- **WHEN** `approval_ttl_minutes = 30` and `run` is attempted 31 minutes after approval
+- **THEN** `run` refuses the step as expired and nothing is executed
+
+#### Scenario: Approval used twice
+
+- **WHEN** an approved step has run once and `run` is invoked again for it
+- **THEN** the second run is refused as already used
+
+### Requirement: L1 is approved in batch and L2 one step at a time
+
+`approve <plan-id> --tier L1` SHALL approve all L1 steps of the plan at once; `approve <plan-id> --step <id>` SHALL approve exactly one step. The gateway MUST NOT approve more than one L2 step in a single call, and MUST NOT approve L0 or forbidden steps. No configuration SHALL make L1 steps run without approval.
+
+#### Scenario: Batch L1
+
+- **WHEN** a plan has L1 steps `s1`, `s4` and L2 step `s2`, and `approve p-1 --tier L1` is run
+- **THEN** `s1` and `s4` are approved and `s2` is not
+
+#### Scenario: L2 batch refused
+
+- **WHEN** `approve p-1 --tier L2` is run
+- **THEN** it exits non-zero and states that L2 steps are approved one at a time
+
+### Requirement: run executes approved steps with verification and rollback
+
+`ldops run <plan-id> [--step <id>]` SHALL execute approved steps in plan order (or only the given step), marking each approval used before executing it, and run each step's `verify` after it. When a step or its verification fails, it SHALL run that step's rollback, then the rollbacks of the steps already completed in the same run in reverse order, report each result and stop. Unapproved steps MUST be refused and stop the run without rolling back completed steps. L0 steps need no approval.
+
+#### Scenario: Health check fails after deploy
+
+- **WHEN** an approved step `docker compose up -d` succeeds but its `verify` health check exits non-zero
+- **THEN** `run` executes that step's rollback, reports the failed verification and the rollback result, and does not run later steps
+
+#### Scenario: Earlier steps of the run are rolled back in reverse
+
+- **WHEN** step `s1` uploads a new compose file with `rollback = ["restore", ["docker", "compose", "up", "-d"]]` and step `s2` `docker compose up -d` fails its health check in the same run
+- **THEN** `run` runs `s2`'s rollback, then restores the previous compose file and runs `docker compose up -d` for `s1`, so the previous version is running again
+
+#### Scenario: Unapproved step stops the run
+
+- **WHEN** `s1` is approved and `s2` is not
+- **THEN** `run p-1` executes `s1`, refuses `s2` as not approved and exits non-zero
+
+### Requirement: put uploads repository files inside app_dir
+
+A step with `action = "put"` SHALL upload a file from inside the project (`src`) to a path inside the host's `app_dir` (`dest`), keep the previous remote file as a backup when one exists, and be classified L2. `src` outside the project or `dest` outside `app_dir` or inside `deny_paths` MUST make the plan rejected. `ldops put <plan-id> <step-id>` SHALL run exactly that approved step and refuse a step whose action is not `put`.
+
+#### Scenario: Upload compose file
+
+- **WHEN** an approved put step has `src = "deploy/docker-compose.prod.yml"` and `dest = "docker-compose.prod.yml"`
+- **THEN** `run` writes the file to `app_dir/docker-compose.prod.yml` on the host without passing its content through a remote shell command line
+
+#### Scenario: Destination outside app_dir
+
+- **WHEN** a put step has `dest = "/etc/ssh/sshd_config"`
+- **THEN** `plan save` rejects the plan
+
+### Requirement: env-push sends secrets without exposing values
+
+A step with `action = "env-push"` SHALL read `<secrets.path>/<host>.env` from the secrets directory outside the repository (`[secrets] source = "dir"`), upload it to the host's `env_file` with mode 600, back up the previous file, and be classified L2. Its output, plan display and audit entries MUST contain only variable names (added, removed, unchanged), never values. `ldops env push <plan-id> <step-id>` SHALL run exactly that approved step.
+
+#### Scenario: Output has no values
+
+- **WHEN** the secrets file contains `DB_PASSWORD=hunter2` and an approved env-push step runs
+- **THEN** the output lists `DB_PASSWORD` and neither the output nor `audit.jsonl` contains `hunter2`
+
+#### Scenario: Secrets file inside repository refused
+
+- **WHEN** `[secrets] path` resolves inside the project directory
+- **THEN** the gateway refuses env-push steps and states that secrets must live outside the repository
+
+### Requirement: Scripts run only when their hash matches the plan
+
+An `exec` step MAY reference a repository script by `script` with its `script_sha256`; the gateway SHALL recompute the script's SHA-256 at `plan save` and again at `run`, and MUST refuse the step when either differs from `script_sha256`. Such a step is at least L2.
+
+#### Scenario: Script changed after approval
+
+- **WHEN** a script step is approved and the script file is edited before `run`
+- **THEN** `run` refuses the step citing the hash mismatch and the script is not executed
+
+### Requirement: Snapshot before the first L2 step when configured
+
+When a target host's `hetzner.snapshot_before_l2 = true`, `run` SHALL create a server image with `hcloud server create-image` for the configured server before executing the first L2 step on that host in the run, and MUST stop without running the L2 step if the snapshot fails. When it is `false` (the example default), no snapshot SHALL be taken.
+
+#### Scenario: Snapshot enabled
+
+- **WHEN** `snapshot_before_l2 = true` and an approved run contains L2 steps `s2` and `s3` on that host
+- **THEN** exactly one `hcloud server create-image` runs, before `s2`
+
+### Requirement: Approval and execution are audited
+
+Every `plan save`, `approve`, refusal and executed step (including verification, rollback and snapshot) SHALL append an audit entry carrying the plan id and step id, following the existing audit rules (no raw output, no secret values).
+
+#### Scenario: Approval audited
+
+- **WHEN** `approve p-1 --step s2` succeeds
+- **THEN** `audit.jsonl` gains an entry with subcommand `approve`, plan id `p-1`, step `s2` and the approved content hash
