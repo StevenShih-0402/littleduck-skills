@@ -1,5 +1,5 @@
 # .claude/skills/ops-gateway/lib/ldops_gateway/plans.py
-# 計畫：解析 Agent 產出的 TOML 計畫、逐步重新分級並做收件檢查（任一不合格整份拒收），計算核准綁定的步驟雜湊，存放於 repo 外的狀態目錄。
+# 計畫：解析 Agent 產出的 TOML 計畫（綁定一個角色）、逐步重新分級並做收件檢查（任一不合格整份拒收），計算核准綁定的步驟雜湊，存放於 repo 外的狀態目錄。
 import hashlib
 import json
 import os
@@ -10,10 +10,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from .config import HostConfig, RoleConfig
-from .tiers import Classification, Tier, TierClassifier, is_denied, is_inside, resolve_host_path
+from .config import ROLES, HostConfig, RoleConfig
+from .secret_store import SecretStore, SecretStoreError
+from .targets import Target, target_for
+from .tiers import Classification, Tier, is_denied, is_inside, resolve_host_path
 
 ACTIONS = ("exec", "put", "env-push")
+DEFAULT_ROLE = "host-ops"
 FILE_ACTIONS = ("put", "env-push")
 ROLLBACK_RESTORE = "restore"
 ROLLBACK_NONE = "none"
@@ -30,6 +33,18 @@ class PlanError(Exception):
     def __init__(self, problems: list[str]):
         super().__init__("\n".join(problems))
         self.problems = problems
+
+
+def plan_role(text: str) -> str:
+    """計畫的角色：頂層 role，未寫時為 host-ops（階段 2 的計畫照常可用）。"""
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise PlanError([f"計畫不是合法的 TOML：{exc}"]) from exc
+    role = data.get("role", DEFAULT_ROLE)
+    if role not in ROLES:
+        raise PlanError([f"role 只能是 {'、'.join(ROLES)}：{role!r}"])
+    return role
 
 
 def is_plan_id(value: str) -> bool:
@@ -74,6 +89,10 @@ class Step:
         return rollback_actions(self.rollback)
 
     @property
+    def stdin_secret(self) -> str:
+        return self.raw.get("stdin_secret", "")
+
+    @property
     def needs_approval(self) -> bool:
         return self.tier in (Tier.L1, Tier.L2)
 
@@ -101,6 +120,9 @@ class PlanValidator:
             data = tomllib.loads(text)
         except tomllib.TOMLDecodeError as exc:
             raise PlanError([f"計畫不是合法的 TOML：{exc}"]) from exc
+        role = data.get("role", DEFAULT_ROLE)
+        if role != self._config.role:
+            raise PlanError([f"計畫的 role 是 {role}，不能用 {self._config.role} 的設定處理"])
         raw_steps = data.get("steps")
         if not isinstance(raw_steps, list) or not raw_steps or not all(isinstance(s, dict) for s in raw_steps):
             raise PlanError(["計畫至少要有一個 [[steps]]"])
@@ -117,19 +139,14 @@ class PlanValidator:
         return Plan(plan_id=plan_id, steps=tuple(steps))
 
     def digest(self, plan: Plan, step: Step) -> str:
-        """核准綁定的內容雜湊：步驟表格、影響執行的主機設定、步驟引用的檔案內容。"""
-        host = self._config.get_host(step.target)
+        """核准綁定的內容雜湊：角色、步驟表格、影響執行的目標設定、步驟引用的檔案內容與秘密值的摘要。"""
         payload = {
             "plan": plan.plan_id,
+            "role": self._config.role,
             "step": step.raw,
-            "host": {
-                "name": host.name,
-                "ssh": host.ssh,
-                "app_dir": host.app_dir,
-                "compose_file": host.compose_file,
-                "env_file": host.env_file,
-            },
+            "target": self.target(step).digest_fields(),
             "files": {name: _file_digest(path) for name, path in self.referenced_files(step).items()},
+            "secrets": {step.stdin_secret: self._secret_digest(step.stdin_secret)} if step.stdin_secret else {},
         }
         canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
@@ -146,6 +163,18 @@ class PlanValidator:
 
     def host(self, step: Step) -> HostConfig:
         return self._config.get_host(step.target)
+
+    def target(self, step: Step) -> Target:
+        return target_for(self._config, step.target)
+
+    def secret_store(self) -> SecretStore:
+        return SecretStore(self._config.secrets.services_file)
+
+    def _secret_digest(self, name: str) -> str:
+        try:
+            return self.secret_store().digest(name)
+        except SecretStoreError:
+            return "missing"
 
     def remote_dest(self, step: Step) -> str:
         """put／env-push 在主機上的目的地（絕對路徑）。"""
@@ -164,38 +193,43 @@ class PlanValidator:
         if sid in seen:
             return None, [f"{label}：id 重複"]
         seen.add(sid)
-        target = raw.get("target")
-        host = self._config.get_host(target) if isinstance(target, str) else None
-        if host is None or not host.enabled:
-            return None, [f"{label}：target「{target}」不是已啟用的主機"]
+        target_name = raw.get("target")
+        target = target_for(self._config, target_name) if isinstance(target_name, str) else None
+        if target is None:
+            kind = "主機" if self._config.role == "host-ops" else "服務"
+            return None, [f"{label}：target「{target_name}」不是 {self._config.role} 已啟用的{kind}"]
         action = raw.get("action", "exec")
-        if action not in ACTIONS:
-            return None, [f"{label}：action 必須是 {'、'.join(ACTIONS)}"]
+        allowed = ACTIONS if self._config.role == "host-ops" else ("exec",)
+        if action not in allowed:
+            return None, [f"{label}：{self._config.role} 的 action 只能是 {'、'.join(allowed)}"]
         declared = raw.get("tier", "L0")
         if declared not in _TIER_NAMES:
             return None, [f"{label}：tier 只能寫 L0、L1 或 L2"]
 
         problems: list[str] = []
-        classifier = TierClassifier(host, self._config.extra_l2)
-        rule = self._classify_action(label, action, raw, host, classifier, problems)
+        rule = self._classify_action(label, action, raw, target, problems)
         if rule is None:
             return None, problems
         if rule.tier is Tier.FORBIDDEN:
             return None, [f"{label}：分級為禁止（{rule.reason}），網關一律不執行"]
         tier = max(rule.tier, _TIER_NAMES[declared])
-        self._check_verify(label, raw, classifier, problems)
-        self._check_rollback(label, action, raw, classifier, problems)
+        self._check_stdin_secret(label, raw, target, problems)
+        self._check_verify(label, raw, target, problems)
+        self._check_rollback(label, action, raw, target, problems)
         if tier is Tier.L2:
             self._check_l2_fields(label, raw, problems)
-        step = Step(id=sid, target=target, action=action, raw=raw, tier=tier, reason=rule.reason)
+        step = Step(id=sid, target=target_name, action=action, raw=raw, tier=tier, reason=rule.reason)
         return step, problems
 
-    def _classify_action(self, label, action, raw, host, classifier, problems) -> Classification | None:
+    def _classify_action(self, label, action, raw, target: Target, problems) -> Classification | None:
         if action == "put":
-            return self._check_put(label, raw, host, problems)
+            return self._check_put(label, raw, target.host, problems)
         if action == "env-push":
-            return self._check_env_push(label, raw, host, problems)
+            return self._check_env_push(label, raw, target.host, problems)
         command, script = raw.get("command"), raw.get("script")
+        if script is not None and self._config.role != "host-ops":
+            problems.append(f"{label}：script 只能用在主機（host-ops）的計畫")
+            return None
         if (command is None) == (script is None):
             problems.append(f"{label}：exec 步驟要有 command 或 script 其中之一")
             return None
@@ -203,7 +237,11 @@ class PlanValidator:
             if not _is_argv(command):
                 problems.append(f"{label}：command 必須是非空的字串陣列")
                 return None
-            return classifier.classify(command)
+            problem = target.problem(command) or target.secret_value_problem(command)
+            if problem:
+                problems.append(f"{label}：{problem}")
+                return None
+            return target.classify(command)
         return self._check_script(label, raw, problems)
 
     def _check_script(self, label, raw, problems) -> Classification | None:
@@ -257,18 +295,52 @@ class PlanValidator:
             return None
         return Classification(Tier.L2, "推送 .env 會改變主機設定")
 
-    def _check_verify(self, label, raw, classifier, problems) -> None:
+    def _check_stdin_secret(self, label, raw, target: Target, problems) -> None:
+        if "stdin_secret" not in raw:
+            return
+        name = raw["stdin_secret"]
+        if self._config.role != "service-ops":
+            problems.append(f"{label}：stdin_secret 只能用在外部服務（service-ops）的計畫")
+            return
+        if not isinstance(name, str) or not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name):
+            problems.append(f"{label}：stdin_secret 必須是 services.env 裡的變數名稱")
+            return
+        if not target.accepts_stdin_secret(raw.get("command") or []):
+            problems.append(
+                f"{label}：這個指令不能用 stdin_secret（只限設定 secret／變數的指令；woodpecker 需 --value @/dev/stdin）"
+            )
+            return
+        secrets = self._config.secrets
+        if secrets is None:
+            problems.append(f'{label}：stdin_secret 需要設定檔的 [secrets]（source = "dir"）')
+            return
+        if self.is_inside_project(secrets.path):
+            problems.append(f"{label}：秘密目錄必須在 repo 外：{secrets.path}")
+            return
+        try:
+            names = self.secret_store().names()
+        except SecretStoreError as exc:
+            problems.append(f"{label}：{exc}")
+            return
+        if name not in names:
+            problems.append(f"{label}：services.env 沒有 {name}，請 user 先把它加進 repo 外的秘密目錄")
+
+    def _check_verify(self, label, raw, target: Target, problems) -> None:
         if "verify" not in raw:
             return
         verify = raw["verify"]
         if not _is_argv(verify):
             problems.append(f"{label}：verify 必須是非空的字串陣列")
             return
-        result = classifier.classify(verify)
+        problem = target.problem(verify)
+        if problem:
+            problems.append(f"{label}：verify {problem}")
+            return
+        result = target.classify(verify)
         if result.tier is not Tier.L0:
             problems.append(f"{label}：verify 必須是 L0 唯讀指令（目前為 {result.tier.label}：{result.reason}）")
 
-    def _check_rollback(self, label, action, raw, classifier, problems) -> None:
+    def _check_rollback(self, label, action, raw, target: Target, problems) -> None:
         if "rollback" not in raw:
             return
         rollback = raw["rollback"]
@@ -288,7 +360,11 @@ class PlanValidator:
             elif not _is_argv(item):
                 problems.append(f'{label}：rollback 的每個動作必須是非空的字串陣列或 "restore"')
             else:
-                result = classifier.classify(item)
+                problem = target.problem(item) or target.secret_value_problem(item)
+                if problem:
+                    problems.append(f"{label}：rollback {problem}")
+                    continue
+                result = target.classify(item)
                 if result.tier is Tier.FORBIDDEN:
                     problems.append(f"{label}：rollback 分級為禁止（{result.reason}）")
 

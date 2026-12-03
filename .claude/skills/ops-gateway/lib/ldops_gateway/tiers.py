@@ -1,5 +1,5 @@
 # .claude/skills/ops-gateway/lib/ldops_gateway/tiers.py
-# 主機指令分級：依 argv（不是字串）比對內建規則，分為 L0／L1／L2／禁止；比對不到一律 L2，extra_l2 只能調嚴。
+# 指令分級（主機規則在此，服務規則見 services.py）：依 argv（不是字串）比對內建規則，分為 L0／L1／L2／禁止；比對不到一律 L2，extra_l2 只能調嚴。
 import fnmatch
 import posixpath
 import re
@@ -39,7 +39,7 @@ class TierClassifier:
 
     def __init__(self, host: HostConfig, extra_l2: tuple[str, ...] = ()):
         self._host = host
-        self._extra_l2 = [shlex.split(p) for p in extra_l2 if p.strip()]
+        self._extra_l2 = parse_extra_l2(extra_l2)
         self._health = [shlex.split(h) for h in host.health]
 
     def classify(self, argv: list[str]) -> Classification:
@@ -198,18 +198,35 @@ class TierClassifier:
         return _inside(self._host.app_dir, resolved)
 
     def _matches_extra_l2(self, argv: list[str]) -> bool:
-        for pattern in self._extra_l2:
-            # 結尾的 * 代表「之後任意參數」；其餘逐個 token 以萬用字元比對
-            if pattern and pattern[-1] == "*":
-                head = pattern[:-1]
-                if len(argv) >= len(head) and all(fnmatch.fnmatchcase(a, p) for a, p in zip(argv, head)):
-                    return True
-            elif len(argv) >= len(pattern) and all(fnmatch.fnmatchcase(a, p) for a, p in zip(argv, pattern)):
-                return True
-        return False
+        return matches_extra_l2(self._extra_l2, argv)
 
 
 # ---------- 工具函式 ----------
+
+
+def parse_extra_l2(patterns: tuple[str, ...]) -> list[list[str]]:
+    return [shlex.split(p) for p in patterns if p.strip()]
+
+
+def matches_extra_l2(patterns: list[list[str]], argv: list[str]) -> bool:
+    """argv 是否符合任一 [policy] extra_l2 樣式（主機與服務共用）。"""
+    for pattern in patterns:
+        # 結尾的 * 代表「之後任意參數」；其餘逐個 token 以萬用字元比對
+        if pattern and pattern[-1] == "*":
+            head = pattern[:-1]
+            if len(argv) >= len(head) and all(fnmatch.fnmatchcase(a, p) for a, p in zip(argv, head)):
+                return True
+        elif len(argv) >= len(pattern) and all(fnmatch.fnmatchcase(a, p) for a, p in zip(argv, pattern)):
+            return True
+    return False
+
+
+def unmatched(argv: list[str]) -> Classification:
+    return _unmatched(argv)
+
+
+def option_value(args: list[str], names: tuple[str, ...]) -> str | None:
+    return _option_value(args, names)
 
 
 def resolve_host_path(host: HostConfig, path: str) -> str:

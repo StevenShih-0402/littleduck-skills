@@ -1,0 +1,227 @@
+# tests/ops-gateway/test_services.py
+# 外部服務目標：四個服務的分級、指令歸屬、範圍參數由網關補上（自帶即拒絕）、秘密值選項與 stdin 秘密的適用範圍、extra_l2 只能調嚴。
+import pytest
+
+from ldops_gateway.config import ServiceConfig
+from ldops_gateway.services import service_target
+from ldops_gateway.tiers import Tier
+
+GITHUB = ServiceConfig(name="github", enabled=True, repo="acme/myapp")
+GITLAB = ServiceConfig(name="gitlab", enabled=True, repo="acme/group/myapp")
+WOODPECKER = ServiceConfig(name="woodpecker", enabled=True, repo="acme/myapp")
+CLOUDFLARE = ServiceConfig(name="cloudflare", enabled=True, zone="example.com", token_env="CF_TOKEN")
+
+
+def target(config, extra_l2=()):
+    return service_target(config, extra_l2)
+
+
+# ---------- 分級 ----------
+
+
+@pytest.mark.parametrize(
+    "config, argv",
+    [
+        (GITHUB, ["gh", "secret", "list"]),
+        (GITHUB, ["gh", "run", "list", "--limit", "5"]),
+        (GITLAB, ["glab", "variable", "list"]),
+        (WOODPECKER, ["woodpecker-cli", "repo", "secret", "ls"]),
+        (WOODPECKER, ["woodpecker-cli", "pipeline", "show", "12"]),
+        (CLOUDFLARE, ["cf", "dns", "list"]),
+    ],
+)
+def test_service_read_only_commands_are_l0(config, argv):
+    # Arrange / Act
+    result = target(config).classify(argv)
+    # Assert
+    assert result.tier is Tier.L0
+
+
+@pytest.mark.parametrize(
+    "config, argv",
+    [
+        (GITHUB, ["gh", "workflow", "run", "deploy.yml"]),
+        (GITLAB, ["glab", "ci", "retry", "123"]),
+        (WOODPECKER, ["woodpecker-cli", "pipeline", "start", "12"]),
+    ],
+)
+def test_service_operations_are_l1(config, argv):
+    # Arrange / Act / Assert
+    assert target(config).classify(argv).tier is Tier.L1
+
+
+@pytest.mark.parametrize(
+    "config, argv",
+    [
+        (GITHUB, ["gh", "secret", "set", "DEPLOY_KEY"]),
+        (GITLAB, ["glab", "variable", "set", "DEPLOY_KEY"]),
+        (WOODPECKER, ["woodpecker-cli", "repo", "secret", "add", "--name", "DEPLOY_KEY"]),
+        (CLOUDFLARE, ["cf", "dns", "create", "--type", "A", "--name", "test", "--content", "192.0.2.1"]),
+        (CLOUDFLARE, ["cf", "dns", "delete", "0123abcd"]),
+    ],
+)
+def test_service_changes_are_l2(config, argv):
+    # Arrange / Act / Assert
+    assert target(config).classify(argv).tier is Tier.L2
+
+
+@pytest.mark.parametrize(
+    "config, argv",
+    [
+        (GITHUB, ["gh", "repo", "delete"]),
+        (GITLAB, ["glab", "repo", "delete"]),
+        (WOODPECKER, ["woodpecker-cli", "repo", "rm"]),
+        (CLOUDFLARE, ["cf", "zone", "delete"]),
+    ],
+)
+def test_service_forbidden_commands(config, argv):
+    # Arrange / Act / Assert
+    assert target(config).classify(argv).tier is Tier.FORBIDDEN
+
+
+def test_unknown_subcommand_defaults_to_l2():
+    # Arrange / Act
+    result = target(GITHUB).classify(["gh", "api", "repos/x/y", "-X", "DELETE"])
+    # Assert
+    assert result.tier is Tier.L2
+
+
+def test_extra_l2_only_tightens():
+    # Arrange
+    strict = target(GITHUB, extra_l2=("gh secret list",))
+    # Act / Assert
+    assert strict.classify(["gh", "secret", "list"]).tier is Tier.L2
+    assert target(GITHUB, extra_l2=("gh repo delete",)).classify(["gh", "repo", "delete"]).tier is Tier.FORBIDDEN
+
+
+# ---------- 指令歸屬與範圍 ----------
+
+
+def test_scope_added_for_github():
+    # Arrange / Act
+    argv = target(GITHUB).prepare(["gh", "secret", "list"])
+    # Assert
+    assert argv == ["gh", "secret", "list", "--repo", "acme/myapp"]
+
+
+def test_scope_added_before_positionals():
+    # Arrange / Act
+    argv = target(GITHUB).prepare(["gh", "secret", "set", "DEPLOY_KEY"])
+    # Assert
+    assert argv == ["gh", "secret", "set", "--repo", "acme/myapp", "DEPLOY_KEY"]
+
+
+def test_woodpecker_secret_uses_repository_flag():
+    # Arrange / Act
+    argv = target(WOODPECKER).prepare(["woodpecker-cli", "repo", "secret", "ls"])
+    # Assert
+    assert argv == ["woodpecker-cli", "repo", "secret", "ls", "--repository", "acme/myapp"]
+
+
+def test_woodpecker_pipeline_gets_repo_as_first_positional():
+    # Arrange / Act
+    argv = target(WOODPECKER).prepare(["woodpecker-cli", "pipeline", "show", "12"])
+    # Assert
+    assert argv == ["woodpecker-cli", "pipeline", "show", "acme/myapp", "12"]
+
+
+@pytest.mark.parametrize(
+    "config, argv",
+    [
+        (GITHUB, ["gh", "secret", "list", "--repo", "other/repo"]),
+        (GITHUB, ["gh", "secret", "list", "-R", "other/repo"]),
+        (GITHUB, ["gh", "secret", "set", "X", "--org", "acme"]),
+        (GITLAB, ["glab", "variable", "list", "--repo=other/repo"]),
+        (WOODPECKER, ["woodpecker-cli", "repo", "secret", "ls", "--repository", "other/repo"]),
+        (WOODPECKER, ["woodpecker-cli", "repo", "secret", "ls", "other/repo"]),
+        (WOODPECKER, ["woodpecker-cli", "pipeline", "ls", "other/repo"]),
+        (CLOUDFLARE, ["cf", "dns", "list", "--zone", "other.com"]),
+    ],
+)
+def test_self_provided_scope_is_a_problem(config, argv):
+    # Arrange / Act
+    problem = target(config).problem(argv)
+    # Assert
+    assert problem
+
+
+def test_command_for_wrong_service_is_a_problem():
+    # Arrange / Act
+    problem = target(GITHUB).problem(["woodpecker-cli", "repo", "secret", "ls"])
+    # Assert
+    assert "github" in problem
+
+
+def test_valid_command_has_no_problem():
+    # Arrange / Act / Assert
+    assert target(GITHUB).problem(["gh", "secret", "set", "DEPLOY_KEY"]) == ""
+
+
+def test_unsupported_cloudflare_command_is_a_problem():
+    # Arrange / Act / Assert
+    assert target(CLOUDFLARE).problem(["cf", "firewall", "list"])
+
+
+# ---------- 秘密值 ----------
+
+
+@pytest.mark.parametrize(
+    "config, argv",
+    [
+        (GITHUB, ["gh", "secret", "set", "DEPLOY_KEY", "--body", "abc"]),
+        (GITHUB, ["gh", "secret", "set", "DEPLOY_KEY", "-babc"]),
+        (GITHUB, ["gh", "secret", "set", "--env-file", ".env"]),
+        (GITLAB, ["glab", "variable", "set", "DEPLOY_KEY", "--value=abc"]),
+        (WOODPECKER, ["woodpecker-cli", "repo", "secret", "add", "--name", "K", "--value", "abc"]),
+    ],
+)
+def test_literal_secret_value_is_a_problem(config, argv):
+    # Arrange / Act
+    problem = target(config).secret_value_problem(argv)
+    # Assert
+    assert "stdin_secret" in problem
+
+
+def test_woodpecker_stdin_value_is_allowed():
+    # Arrange
+    argv = ["woodpecker-cli", "repo", "secret", "add", "--name", "K", "--value", "@/dev/stdin"]
+    # Act / Assert
+    assert target(WOODPECKER).secret_value_problem(argv) == ""
+    assert target(WOODPECKER).accepts_stdin_secret(argv)
+
+
+@pytest.mark.parametrize(
+    "config, argv, accepted",
+    [
+        (GITHUB, ["gh", "secret", "set", "K"], True),
+        (GITHUB, ["gh", "api", "repos/x/y", "--input", "-"], False),
+        (GITLAB, ["glab", "variable", "update", "K"], True),
+        (WOODPECKER, ["woodpecker-cli", "repo", "secret", "add", "--name", "K"], False),
+        (CLOUDFLARE, ["cf", "dns", "list"], False),
+    ],
+)
+def test_stdin_secret_only_for_secret_setting_commands(config, argv, accepted):
+    # Arrange / Act / Assert
+    assert target(config).accepts_stdin_secret(argv) is accepted
+
+
+# ---------- 憑證 ----------
+
+
+def test_token_env_mapped_to_cli_variable(monkeypatch):
+    # Arrange
+    monkeypatch.setenv("MY_GH", "tok-123")
+    config = ServiceConfig(name="github", enabled=True, repo="acme/myapp", token_env="MY_GH")
+    # Act
+    env = service_target(config).environment()
+    # Assert
+    assert env == {"GH_REPO": "acme/myapp", "GH_TOKEN": "tok-123"}
+
+
+def test_missing_token_reported_by_preflight(monkeypatch):
+    # Arrange
+    monkeypatch.delenv("CF_TOKEN", raising=False)
+    # Act
+    problem = target(CLOUDFLARE).preflight()
+    # Assert
+    assert "CF_TOKEN" in problem

@@ -4,10 +4,8 @@ from datetime import datetime
 from pathlib import Path
 
 from ..executor import describe
-from ..plans import Plan, PlanError, PlanValidator, is_plan_id
+from ..plans import Plan, PlanError, PlanValidator, is_plan_id, plan_role
 from .base import Command, CommandError, bullets
-
-ROLE = "host-ops"
 
 
 class PlanSaveCommand(Command):
@@ -16,12 +14,16 @@ class PlanSaveCommand(Command):
     def run(self, args: list[str]) -> int:
         if len(args) != 1:
             raise CommandError("用法：ldops plan save <計畫檔.toml>", code=2)
-        config = self.ctx.load_enabled(ROLE)
         source = Path(args[0])
         try:
             text = source.read_text(encoding="utf-8")
         except OSError as exc:
             raise CommandError(f"讀不到計畫檔 {source}：{exc.strerror}") from exc
+        try:
+            role = plan_role(text)
+        except PlanError as exc:
+            raise CommandError("計畫已拒收（整份不存檔）：\n" + bullets(exc.problems)) from exc
+        config = self.ctx.load_enabled(role)
         validator = PlanValidator(config, self.ctx.project_dir)
         try:
             checked = validator.build("p-pending", text)
@@ -47,7 +49,7 @@ class PlanSaveCommand(Command):
             decision="saved",
             plan_id=plan_id,
         )
-        self.print(f"已存計畫 {plan_id}（共 {len(plan.steps)} 步；分級已由網關重新判定，取較嚴的一級）")
+        self.print(f"已存計畫 {plan_id}（{config.role}，共 {len(plan.steps)} 步；分級已由網關重新判定，取較嚴的一級）")
         for step in plan.steps:
             approval = "需要核准" if step.needs_approval else "不需核准"
             self.print(f"  {step.id}  {step.tier.label}  {step.target}  {describe(step, validator)}  [{approval}]")
@@ -63,10 +65,9 @@ class PlanShowCommand(Command):
     def run(self, args: list[str]) -> int:
         if len(args) != 1 or not is_plan_id(args[0]):
             raise CommandError("用法：ldops plan show <plan-id>", code=2)
-        config = self.ctx.load_enabled(ROLE)
-        validator, plan = self.ctx.load_plan(config, args[0])
+        config, validator, plan = self.ctx.load_plan(args[0])
         approvals = self.ctx.approval_store(config)
-        lines = [f"計畫 {plan.plan_id}"]
+        lines = [f"計畫 {plan.plan_id}（{config.role}）"]
         for step in plan.steps:
             lines.append(f"- {step.id}  {step.tier.label}  {step.target}  {step.action}")
             lines.append(f"    做什麼：{describe(step, validator)}")

@@ -12,24 +12,22 @@ from .commands.env_check import EnvCheckCommand
 from .commands.plan import PlanSaveCommand, PlanShowCommand
 from .commands.read import ReadCommand
 from .commands.run import EnvPushCommand, PutCommand, RunCommand
+from .commands.secret_check import SecretCheckCommand
 from .commands.status import StatusCommand
-from .commands.unavailable import UnavailableCommand
 
 USAGE = """用法：ldops <子指令> …
   status <host-ops|service-ops> [--check]   回報是否啟用與可用目標
   doctor                                    檢查已啟用目標需要的工具與連線
-  read <主機> -- <指令…>                     執行 L0 唯讀指令（輸出已遮罩）
+  read <主機|服務> -- <指令…>                執行 L0 唯讀指令（輸出已遮罩；服務由網關補範圍）
   env check <主機>                           比對環境變數名稱（不顯示值）
+  secret check [<服務>]                      比對 services.env 與服務上的 secret 名稱（不顯示值）
   audit [--role R] [--limit N] [--run ID]    查看稽核紀錄
   plan save <計畫檔>                         重新分級並收件檢查，合格才存檔（主對話）
   plan show <plan-id>                        列出計畫與每步的核准狀態
   approve <plan-id> --tier L1 | --step <id>  核准：L1 整批、L2 逐步（主對話，需 user 同意）
   run <plan-id> [--step <id>]                執行已核准的步驟，失敗時回滾並停下
   put <plan-id> <step-id>                    只執行一個 put 步驟
-  env push <plan-id> <step-id>               只執行一個 env-push 步驟
-以下子指令本版本尚未提供：secret check"""
-
-_PHASE_SERVICES = "外部服務操作，之後的版本提供"
+  env push <plan-id> <step-id>               只執行一個 env-push 步驟"""
 
 
 def project_dir() -> Path:
@@ -47,7 +45,7 @@ def _resolve(ctx: GatewayContext, argv: list[str]):
     two_word = {
         ("env", "check"): lambda: EnvCheckCommand(ctx),
         ("env", "push"): lambda: EnvPushCommand(ctx),
-        ("secret", "check"): lambda: UnavailableCommand(ctx, "secret check", _PHASE_SERVICES),
+        ("secret", "check"): lambda: SecretCheckCommand(ctx),
         ("plan", "show"): lambda: PlanShowCommand(ctx),
         ("plan", "save"): lambda: PlanSaveCommand(ctx),
     }

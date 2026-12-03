@@ -1,5 +1,5 @@
 # tests/ops-gateway/test_cli.py
-# ldops 子指令的流程測試：status、read、env check、audit、doctor，以及本版本尚未提供的子指令（計畫與核准流程見 test_flow.py）。
+# ldops 子指令的流程測試（主機）：status、read、env check、audit、doctor（計畫與核准流程見 test_flow.py，外部服務見 test_service_cli.py）。
 import json
 import shlex
 import stat
@@ -105,7 +105,10 @@ def test_status_unknown_role(env, capsys):
 
 def test_status_service_ops(env, write_config, capsys):
     # Arrange
-    write_config('enabled = true\nproject = "myapp"\n[services.github]\nenabled = true\n', role="service-ops")
+    write_config(
+        'enabled = true\nproject = "myapp"\n[services.github]\nenabled = true\nrepo = "acme/myapp"\n',
+        role="service-ops",
+    )
     # Act
     main(["status", "service-ops"])
     # Assert
@@ -460,18 +463,7 @@ def test_doctor_fails_when_secrets_dir_missing(env, write_config, monkeypatch, c
     assert "秘密目錄" in capsys.readouterr().out
 
 
-# ---------- 尚未提供 ----------
-
-
-@pytest.mark.parametrize("argv", [["secret", "check", "github"]])
-def test_later_phase_subcommands_are_not_available(env, write_config, argv, capsys):
-    # Arrange
-    write_config(BASIC_HOST_OPS)
-    # Act
-    code = main(argv)
-    # Assert
-    assert code == 2
-    assert "尚未提供" in capsys.readouterr().err
+# ---------- 未知子指令 ----------
 
 
 def test_unknown_subcommand(env, capsys):

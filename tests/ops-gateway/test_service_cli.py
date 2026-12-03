@@ -1,0 +1,266 @@
+# tests/ops-gateway/test_service_cli.py
+# 外部服務的子指令流程：read 對服務目標（補範圍、拒絕停用服務與自帶範圍）、secret check（只比名稱）、status、doctor。
+import json
+
+import pytest
+
+from fake_cloudflare import FakeCloudflare
+from ldops_gateway.cli import main
+from service_fakes import FakeServices
+
+SECRET_VALUE = "s3cr3t-value"
+
+SERVICE_OPS = """
+enabled = true
+project = "myapp"
+
+[services.github]
+enabled = true
+repo = "acme/myapp"
+
+[services.gitlab]
+enabled = false
+
+[services.cloudflare]
+enabled = true
+zone = "example.com"
+token_env = "CF_TOKEN"
+
+[services.woodpecker]
+enabled = true
+repo = "acme/myapp"
+"""
+
+
+@pytest.fixture
+def env(project, tmp_path, monkeypatch, write_config):
+    state = tmp_path / "state"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    monkeypatch.setenv("LDOPS_PROJECT_DIR", str(project))
+    monkeypatch.setenv("LITTLEDUCK_OPS_STATE", str(state))
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    monkeypatch.setenv("CF_TOKEN", "cf-token-value")
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (secrets / "services.env").write_text(f"DEPLOY_KEY={SECRET_VALUE}\nSENTRY_DSN=https://k@sentry.example/1\n")
+    write_config(SERVICE_OPS + f'\n[secrets]\nsource = "dir"\npath = "{secrets}"\n', role="service-ops")
+    return {"state": state, "secrets": secrets, "fakes": FakeServices(bin_dir, tmp_path), "bin": bin_dir}
+
+
+def audit_text(env):
+    path = env["state"] / "audit.jsonl"
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
+def audit_records(env):
+    return [json.loads(line) for line in audit_text(env).splitlines()]
+
+
+# ---------- read ----------
+
+
+def test_read_runs_service_l0_with_scope(env, capsys):
+    # Arrange
+    env["fakes"].respond("gh", ["secret", "list"], "DEPLOY_KEY\tUpdated 2026-12-01\n")
+    # Act
+    code = main(["read", "github", "--", "gh", "secret", "list"])
+    # Assert
+    assert code == 0
+    assert "DEPLOY_KEY" in capsys.readouterr().out
+    call = env["fakes"].calls()[0]
+    assert call["argv"] == ["secret", "list", "--repo", "acme/myapp"]
+    record = audit_records(env)[-1]
+    assert record["role"] == "service-ops" and record["target"] == "github" and record["tier"] == "L0"
+
+
+def test_read_disabled_service_refused(env, capsys):
+    # Arrange / Act
+    code = main(["read", "gitlab", "--", "glab", "variable", "list"])
+    # Assert
+    assert code != 0
+    assert env["fakes"].calls() == []
+    assert audit_records(env)[-1]["decision"] == "refused"
+
+
+def test_read_refuses_self_provided_scope(env, capsys):
+    # Arrange / Act
+    code = main(["read", "github", "--", "gh", "secret", "list", "--repo", "other/repo"])
+    # Assert
+    assert code != 0
+    assert "設定檔" in capsys.readouterr().err
+    assert env["fakes"].calls() == []
+
+
+def test_read_refuses_command_of_another_service(env, capsys):
+    # Arrange / Act
+    code = main(["read", "github", "--", "woodpecker-cli", "repo", "secret", "ls"])
+    # Assert
+    assert code != 0
+    assert env["fakes"].calls() == []
+
+
+def test_read_refuses_service_change(env, capsys):
+    # Arrange / Act
+    code = main(["read", "github", "--", "gh", "secret", "set", "DEPLOY_KEY"])
+    # Assert
+    assert code != 0
+    assert "L2" in capsys.readouterr().err
+    assert env["fakes"].calls() == []
+
+
+def test_read_refused_when_service_ops_not_enabled(env, write_config):
+    # Arrange
+    write_config('enabled = false\nproject = "myapp"\n', role="service-ops")
+    # Act
+    code = main(["read", "github", "--", "gh", "secret", "list"])
+    # Assert
+    assert code != 0
+    assert env["fakes"].calls() == []
+
+
+def test_read_cloudflare_uses_builtin_client(env, monkeypatch, capsys):
+    # Arrange
+    api = FakeCloudflare("example.com", "cf-token-value").start()
+    monkeypatch.setenv("LDOPS_CLOUDFLARE_API", api.url)
+    api.add(type="A", name="www.example.com", content="192.0.2.10")
+    try:
+        # Act
+        code = main(["read", "cloudflare", "--", "cf", "dns", "list"])
+    finally:
+        api.stop()
+    # Assert
+    assert code == 0
+    assert "www.example.com" in capsys.readouterr().out
+    assert "cf-token-value" not in audit_text(env)
+
+
+def test_read_cloudflare_without_token_refused(env, monkeypatch, capsys):
+    # Arrange
+    monkeypatch.delenv("CF_TOKEN")
+    # Act
+    code = main(["read", "cloudflare", "--", "cf", "dns", "list"])
+    # Assert
+    assert code != 0
+    assert "CF_TOKEN" in capsys.readouterr().err
+
+
+# ---------- secret check ----------
+
+
+def test_secret_check_reports_missing_names_without_values(env, capsys):
+    # Arrange：GitHub 已有 DEPLOY_KEY，Woodpecker 沒有，Woodpecker 另有一個 OLD_KEY
+    env["fakes"].respond("gh", ["secret", "list"], "DEPLOY_KEY\tUpdated 2026-12-01\n")
+    env["fakes"].respond("woodpecker-cli", ["secret", "ls"], "OLD_KEY \nEvents: [push]\nImages: <any>\n")
+    # Act
+    code = main(["secret", "check"])
+    # Assert
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "woodpecker" in out and "DEPLOY_KEY" in out and "OLD_KEY" in out
+    assert SECRET_VALUE not in out
+    assert SECRET_VALUE not in audit_text(env)
+    assert "https://k@sentry" not in out
+
+
+def test_secret_check_woodpecker_names_are_case_insensitive(env, capsys):
+    # Arrange：Woodpecker 會把名稱存成小寫
+    env["fakes"].respond("gh", ["secret", "list"], "DEPLOY_KEY\tUpdated\nSENTRY_DSN\tUpdated\n")
+    env["fakes"].respond("woodpecker-cli", ["secret", "ls"], "deploy_key\nsentry_dsn\n")
+    # Act
+    code = main(["secret", "check", "woodpecker"])
+    # Assert
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "缺少：無" in out and "只在服務上：無" in out
+
+
+def test_secret_check_single_service(env, capsys):
+    # Arrange
+    env["fakes"].respond("gh", ["secret", "list"], "DEPLOY_KEY\tUpdated\nSENTRY_DSN\tUpdated\n")
+    # Act
+    code = main(["secret", "check", "github"])
+    # Assert
+    assert code == 0
+    assert {c["program"] for c in env["fakes"].calls()} == {"gh"}
+    assert "缺少：無" in capsys.readouterr().out
+
+
+def test_secret_check_without_secrets_config(env, write_config, capsys):
+    # Arrange
+    write_config(SERVICE_OPS, role="service-ops")
+    # Act
+    code = main(["secret", "check"])
+    # Assert
+    assert code != 0
+    assert 'source = "dir"' in capsys.readouterr().err
+
+
+# ---------- status ／ doctor ----------
+
+
+def test_status_lists_services(env, capsys):
+    # Arrange / Act
+    main(["status", "service-ops"])
+    # Assert
+    out = capsys.readouterr().out
+    assert "可用：github、cloudflare、woodpecker" in out
+    assert "停用：gitlab" in out
+
+
+def test_doctor_reports_missing_service_cli(env, capsys):
+    # Arrange：woodpecker-cli 不在 PATH，gitlab 停用所以不檢查 glab
+    (env["bin"] / "woodpecker-cli").unlink()
+    # Act
+    code = main(["doctor"])
+    # Assert
+    out = capsys.readouterr().out
+    assert code != 0
+    assert "✗ woodpecker：找得到 woodpecker-cli" in out
+    assert "✓ github：找得到 gh" in out
+    assert "glab" not in out
+
+
+def test_doctor_reports_unset_service_token(env, monkeypatch, capsys):
+    # Arrange
+    monkeypatch.delenv("CF_TOKEN")
+    # Act
+    code = main(["doctor"])
+    # Assert
+    assert code != 0
+    assert "CF_TOKEN 未設定" in capsys.readouterr().out
+
+
+# ---------- audit ----------
+
+
+def test_audit_defaults_to_enabled_service_ops(env, capsys):
+    # Arrange：只啟用 service-ops，先留一筆 read 紀錄
+    env["fakes"].respond("gh", ["secret", "list"], "DEPLOY_KEY\n")
+    main(["read", "github", "--", "gh", "secret", "list"])
+    capsys.readouterr()
+    # Act
+    code = main(["audit"])
+    # Assert
+    lines = capsys.readouterr().out.splitlines()
+    assert code == 0
+    assert json.loads(lines[0])["role"] == "service-ops"
+
+
+def test_audit_without_role_lists_both_enabled_roles(env, write_config, capsys):
+    # Arrange：兩個角色都啟用、同一個專案（共用狀態目錄）
+    write_config(
+        'enabled = true\nproject = "myapp"\n[hosts.production]\nenabled = true\nssh = "prod-app"\napp_dir = "/srv/myapp"\n'
+    )
+    env["fakes"].respond("gh", ["secret", "list"], "DEPLOY_KEY\n")
+    main(["read", "github", "--", "gh", "secret", "list"])
+    main(["read", "production", "--", "docker", "compose", "down"])  # 被拒絕也會留紀錄
+    capsys.readouterr()
+    # Act
+    code = main(["audit"])
+    only_host = main(["audit", "--role", "host-ops"])
+    # Assert
+    out = capsys.readouterr().out
+    assert code == 0 and only_host == 0
+    roles = [json.loads(line)["role"] for line in out.splitlines()]
+    assert roles == ["service-ops", "host-ops", "host-ops"]
