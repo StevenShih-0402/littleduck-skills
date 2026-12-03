@@ -4,16 +4,13 @@ from ..executor import StepRunner
 from ..plans import Plan, PlanValidator, is_plan_id
 from .base import Command, CommandError
 
-ROLE = "host-ops"
-
 
 class RunCommand(Command):
     name = "run"
 
     def run(self, args: list[str]) -> int:
         plan_id, step_id = self.parse(args)
-        config = self.ctx.load_enabled(ROLE)
-        validator, plan = self.ctx.load_plan(config, plan_id)
+        config, validator, plan = self.ctx.load_plan(plan_id)
         steps = list(plan.steps)
         if step_id is not None:
             step = plan.step(step_id)

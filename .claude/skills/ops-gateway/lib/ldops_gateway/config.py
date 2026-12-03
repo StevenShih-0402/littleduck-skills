@@ -4,14 +4,21 @@ import ipaddress
 import os
 import re
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 ROLES = ("host-ops", "service-ops")
+# 支援的外部服務與各自的範圍欄位：repo（owner/name，GitLab 可多層群組）或 zone（網域）
+SERVICE_SCOPES = {"github": "repo", "gitlab": "repo", "cloudflare": "zone", "woodpecker": "repo"}
+# 這些服務一定要 token_env（其餘可用 CLI 的登入狀態）
+_TOKEN_REQUIRED = {"cloudflare"}
 
 _PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 # ssh 只接受 ~/.ssh/config 的 Host 別名：不含 @、/、空白，不以 - 開頭（避免被當成 ssh 選項）
 _SSH_ALIAS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_ENV_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+$")
+_ZONE_RE = re.compile(r"^(?=.{1,253}$)([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$")
 
 
 class ConfigError(Exception):
@@ -39,6 +46,11 @@ class SecretsConfig:
     def env_file_for(self, host: str) -> Path:
         return self.path / f"{host}.env"
 
+    @property
+    def services_file(self) -> Path:
+        """外部服務共用的秘密檔：<path>/services.env。"""
+        return self.path / "services.env"
+
 
 @dataclass(frozen=True)
 class HostConfig:
@@ -56,13 +68,28 @@ class HostConfig:
 
 
 @dataclass(frozen=True)
+class ServiceConfig:
+    """外部服務：範圍（repo 或 zone）由設定決定，Agent 不能自己指定；憑證只寫環境變數名稱。"""
+
+    name: str
+    enabled: bool
+    repo: str = ""
+    zone: str = ""
+    token_env: str = ""
+
+    @property
+    def scope(self) -> str:
+        return self.zone if SERVICE_SCOPES[self.name] == "zone" else self.repo
+
+
+@dataclass(frozen=True)
 class RoleConfig:
     role: str
     enabled: bool
     project: str
     path: Path
     hosts: tuple[HostConfig, ...] = ()
-    services: dict[str, bool] = field(default_factory=dict)
+    services: tuple[ServiceConfig, ...] = ()
     extra_l2: tuple[str, ...] = ()
     approval_ttl_minutes: int = 30
     secrets: SecretsConfig | None = None
@@ -73,11 +100,17 @@ class RoleConfig:
     def get_host(self, name: str) -> HostConfig | None:
         return next((h for h in self.hosts if h.name == name), None)
 
+    def enabled_services(self) -> list[ServiceConfig]:
+        return [s for s in self.services if s.enabled]
+
+    def get_service(self, name: str) -> ServiceConfig | None:
+        return next((s for s in self.services if s.name == name), None)
+
     def target_states(self) -> dict[str, bool]:
         """角色底下每個目標（主機或服務）是否啟用。"""
         if self.role == "host-ops":
             return {h.name: h.enabled for h in self.hosts}
-        return dict(self.services)
+        return {s.name: s.enabled for s in self.services}
 
 
 def config_path(project_dir: Path, role: str) -> Path:
@@ -117,10 +150,9 @@ class _RoleConfigParser:
         if not isinstance(ttl, int) or ttl <= 0:
             raise ConfigError("approval_ttl_minutes 必須是正整數")
         hosts = tuple(self._parse_host(name, raw) for name, raw in self._table(self._data, "hosts", "hosts").items())
-        services = {
-            name: self._bool(raw, "enabled", f"services.{name}.enabled")
-            for name, raw in self._table(self._data, "services", "services").items()
-        }
+        services = tuple(
+            self._parse_service(name, raw) for name, raw in self._table(self._data, "services", "services").items()
+        )
         return RoleConfig(
             role=self._role,
             enabled=enabled,
@@ -146,8 +178,32 @@ class _RoleConfigParser:
             raise ConfigError("secrets.path 必填（repo 外的目錄）")
         return SecretsConfig(source=source, path=Path(os.path.expanduser(path)))
 
+    def _parse_service(self, name: str, raw) -> ServiceConfig:
+        key = f"services.{name}"
+        if name not in SERVICE_SCOPES:
+            raise ConfigError(f"{key}：不支援的服務，只能是 {'、'.join(SERVICE_SCOPES)}")
+        if not isinstance(raw, dict):
+            raise ConfigError(f"{key} 必須是表格")
+        enabled = self._bool(raw, "enabled", f"{key}.enabled")
+        if not enabled:
+            # 停用的服務不驗證其餘欄位，也不會被使用
+            return ServiceConfig(name=name, enabled=False)
+        scope_field = SERVICE_SCOPES[name]
+        scope = self._str(raw, scope_field, f"{key}.{scope_field}")
+        pattern, example = (_ZONE_RE, "example.com") if scope_field == "zone" else (_REPO_RE, "owner/name")
+        if not pattern.match(scope):
+            raise ConfigError(f"{key}.{scope_field} 必填，格式如 {example}：{scope!r}")
+        token_env = self._str(raw, "token_env", f"{key}.token_env")
+        if token_env and not _ENV_NAME_RE.match(token_env):
+            raise ConfigError(f"{key}.token_env 只能寫環境變數名稱（大寫英數與底線），不能寫 token 本身")
+        if name in _TOKEN_REQUIRED and not token_env:
+            raise ConfigError(f"{key}.token_env 必填（存放 API token 的環境變數名稱）")
+        return ServiceConfig(name=name, enabled=True, token_env=token_env, **{scope_field: scope})
+
     def _parse_host(self, name: str, raw) -> HostConfig:
         key = f"hosts.{name}"
+        if name in SERVICE_SCOPES:
+            raise ConfigError(f"{key}：主機不能與外部服務同名（{'、'.join(SERVICE_SCOPES)}）")
         if not isinstance(raw, dict):
             raise ConfigError(f"{key} 必須是表格")
         enabled = self._bool(raw, "enabled", f"{key}.enabled")
@@ -185,7 +241,7 @@ class _RoleConfigParser:
         token_env = self._str(raw, "token_env", f"{key}.token_env")
         if not server or not token_env:
             raise ConfigError(f"{key} 需要 server 與 token_env")
-        if not re.match(r"^[A-Z_][A-Z0-9_]*$", token_env):
+        if not _ENV_NAME_RE.match(token_env):
             raise ConfigError(f"{key}.token_env 只能寫環境變數名稱")
         snapshot = raw.get("snapshot_before_l2", False)
         if not isinstance(snapshot, bool):

@@ -86,7 +86,13 @@ def test_disabled_host_is_not_validated(project, write_config):
 
 @pytest.mark.parametrize(
     "ssh",
-    ["root@203.0.113.5", "203.0.113.5", "2001:db8::1", "/home/me/.ssh/key", "-oProxyCommand=x"],
+    [
+        "root@203.0.113.5",
+        "203.0.113.5",
+        "2001:db8::1",
+        "/home/me/.ssh/key",
+        "-oProxyCommand=x",
+    ],
 )
 def test_ssh_must_be_an_alias(project, write_config, ssh):
     # Arrange
@@ -124,13 +130,89 @@ def test_unknown_role_rejected(project):
 def test_service_ops_lists_enabled_services(project, write_config):
     # Arrange
     write_config(
-        'enabled = true\nproject = "myapp"\n[services.github]\nenabled = true\n[services.gitlab]\nenabled = false\n',
+        'enabled = true\nproject = "myapp"\n[services.github]\nenabled = true\nrepo = "acme/myapp"\n'
+        "[services.gitlab]\nenabled = false\n",
         role="service-ops",
     )
     # Act
     config = load_role_config(project, "service-ops")
     # Assert
     assert config.target_states() == {"github": True, "gitlab": False}
+
+
+SERVICES = """
+enabled = true
+project = "myapp"
+
+[services.github]
+enabled = true
+repo = "acme/myapp"
+
+[services.gitlab]
+enabled = true
+repo = "acme/group/myapp"
+token_env = "GITLAB_TOKEN"
+
+[services.cloudflare]
+enabled = true
+zone = "example.com"
+token_env = "CLOUDFLARE_API_TOKEN"
+
+[services.woodpecker]
+enabled = true
+repo = "acme/myapp"
+"""
+
+
+def test_four_services_parsed_with_scope(project, write_config):
+    # Arrange
+    write_config(SERVICES, role="service-ops")
+    # Act
+    config = load_role_config(project, "service-ops")
+    # Assert
+    assert config.get_service("github").repo == "acme/myapp"
+    assert config.get_service("gitlab").token_env == "GITLAB_TOKEN"
+    assert config.get_service("cloudflare").zone == "example.com"
+    assert [s.name for s in config.enabled_services()] == ["github", "gitlab", "cloudflare", "woodpecker"]
+
+
+@pytest.mark.parametrize(
+    "body, field",
+    [
+        ("[services.github]\nenabled = true\n", "services.github.repo"),
+        ('[services.github]\nenabled = true\nrepo = "not a repo"\n', "services.github.repo"),
+        ('[services.cloudflare]\nenabled = true\ntoken_env = "CF"\n', "services.cloudflare.zone"),
+        ('[services.cloudflare]\nenabled = true\nzone = "example.com"\n', "services.cloudflare.token_env"),
+        (
+            '[services.cloudflare]\nenabled = true\nzone = "example.com"\ntoken_env = "abc123-not-a-name"\n',
+            "services.cloudflare.token_env",
+        ),
+        ("[services.jira]\nenabled = true\n", "services.jira"),
+    ],
+)
+def test_invalid_service_config_rejected(project, write_config, body, field):
+    # Arrange
+    write_config('enabled = true\nproject = "myapp"\n' + body, role="service-ops")
+    # Act / Assert
+    with pytest.raises(ConfigError, match=re.escape(field)):
+        load_role_config(project, "service-ops")
+
+
+def test_disabled_service_skips_validation(project, write_config):
+    # Arrange
+    write_config('enabled = true\nproject = "myapp"\n[services.github]\nenabled = false\n', role="service-ops")
+    # Act
+    config = load_role_config(project, "service-ops")
+    # Assert
+    assert config.enabled_services() == []
+
+
+def test_host_named_like_a_service_rejected(project, write_config):
+    # Arrange
+    write_config('enabled = true\nproject = "myapp"\n[hosts.github]\nenabled = true\nssh = "gh"\napp_dir = "/srv"\n')
+    # Act / Assert
+    with pytest.raises(ConfigError, match="hosts.github"):
+        load_role_config(project, "host-ops")
 
 
 # ---------- kit 的範例設定檔 ----------
@@ -173,3 +255,39 @@ def test_example_config_holds_no_secrets():
     assert not re.search(r"(ghp_|github_pat_|glpat-|sk_live_|BEGIN .*PRIVATE KEY)", text)
     assert data["secrets"]["source"] == "dir"
     assert not data["secrets"]["path"].startswith(("/srv", "./", "deploy"))
+
+
+SERVICE_EXAMPLE = EXAMPLE.with_name("service-ops.example.toml")
+
+
+def test_service_example_disabled_and_parses(project):
+    # Arrange
+    (project / "ops" / "service-ops.toml").write_text(SERVICE_EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+    # Act
+    config = load_role_config(project, "service-ops")
+    # Assert
+    assert config.enabled is False
+    assert {s.name for s in config.services} == {"github", "gitlab", "cloudflare", "woodpecker"}
+    assert config.secrets.source == "dir"
+
+
+def test_service_example_loads_once_everything_is_enabled(project):
+    # Arrange：照文件啟用角色與四個服務
+    text = SERVICE_EXAMPLE.read_text(encoding="utf-8").replace("enabled = false", "enabled = true")
+    (project / "ops" / "service-ops.toml").write_text(text, encoding="utf-8")
+    # Act
+    config = load_role_config(project, "service-ops")
+    # Assert
+    assert [s.name for s in config.enabled_services()] == ["github", "gitlab", "cloudflare", "woodpecker"]
+    assert config.get_service("cloudflare").token_env == "CLOUDFLARE_API_TOKEN"
+
+
+def test_service_example_holds_no_secrets():
+    # Arrange
+    text = SERVICE_EXAMPLE.read_text(encoding="utf-8")
+    # Act
+    ips = re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", text)
+    # Assert
+    assert ips == []
+    assert "@" not in text
+    assert not re.search(r"(ghp_|github_pat_|glpat-|sk_live_|BEGIN .*PRIVATE KEY)", text)

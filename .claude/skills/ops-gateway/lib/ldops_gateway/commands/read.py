@@ -1,14 +1,19 @@
 # .claude/skills/ops-gateway/lib/ldops_gateway/commands/read.py
-# ldops read <主機> -- <argv…>：只執行分級為 L0 的指令；主機指令經 SSH，hcloud server describe 在本機執行，輸出遮罩後才回傳。
+# ldops read <目標> -- <argv…>：只執行分級為 L0 的指令；主機指令經 SSH（hcloud server describe 在本機），外部服務在本機執行並由網關補範圍，輸出遮罩後才回傳。
 import os
 
-from ..config import HostConfig, RoleConfig
+from ..config import SERVICE_SCOPES, HostConfig, RoleConfig
 from ..runners import LocalRunner, RunResult, SshRunner
+from ..targets import target_for
 from ..tiers import Tier, TierClassifier, with_compose_file
 from .base import Command, CommandError
 
-ROLE = "host-ops"
 SUBCOMMAND = "read"
+
+
+def role_of_target(name: str) -> str:
+    """目標名稱是外部服務就屬於 service-ops，其餘一律當主機（主機不能與服務同名）。"""
+    return "service-ops" if name in SERVICE_SCOPES else "host-ops"
 
 
 class ReadCommand(Command):
@@ -16,9 +21,12 @@ class ReadCommand(Command):
 
     def run(self, args: list[str]) -> int:
         if len(args) < 3 or args[1] != "--":
-            raise CommandError("用法：ldops read <主機> -- <指令與參數…>", code=2)
+            raise CommandError("用法：ldops read <主機或服務> -- <指令與參數…>", code=2)
         target, argv = args[0], args[2:]
-        config = self.ctx.load_enabled(ROLE)
+        role = role_of_target(target)
+        config = self.ctx.load_enabled(role)
+        if role == "service-ops":
+            return self._run_service(config, target, argv)
         host = self.require_host(config, target, SUBCOMMAND, argv)
         classification = TierClassifier(host, config.extra_l2).classify(argv)
         if classification.tier is not Tier.L0:
@@ -33,6 +41,33 @@ class ReadCommand(Command):
             config,
             subcommand=SUBCOMMAND,
             target=target,
+            argv=executed,
+            tier=Tier.L0.label,
+            decision="executed",
+            exit_code=result.exit_code,
+            duration_ms=result.duration_ms,
+            raw_output=result.output,
+        )
+        return result.exit_code
+
+    def _run_service(self, config: RoleConfig, name: str, argv: list[str]) -> int:
+        self.require_service(config, name, SUBCOMMAND, argv)
+        target = target_for(config, name)
+        problem = target.problem(argv)
+        if problem:
+            self._refuse(config, name, argv, "-", problem, tiered=False)
+        classification = target.classify(argv)
+        if classification.tier is not Tier.L0:
+            self._refuse(config, name, argv, classification.tier.label, classification.reason)
+        unavailable = target.preflight()
+        if unavailable:
+            self._refuse(config, name, argv, Tier.L0.label, unavailable, tiered=False)
+        result, executed = target.run(argv)
+        self.ctx.stdout.write(self.ctx.masker.mask(result.output))
+        self.ctx.audit(
+            config,
+            subcommand=SUBCOMMAND,
+            target=name,
             argv=executed,
             tier=Tier.L0.label,
             decision="executed",

@@ -1,5 +1,5 @@
 # .claude/skills/ops-gateway/lib/ldops_gateway/executor.py
-# 計畫執行：StepRunner 依序做「核准檢查並標為已用 → L2 前快照 → 執行 → verify」；失敗時回滾該步與本次已完成的步驟（由後往前）後停下。各 action 的執行方式以 Strategy 分派。
+# 計畫執行：StepRunner 依序做「核准檢查並標為已用 → L2 前快照 → 執行 → verify」；失敗時回滾該步與本次已完成的步驟（由後往前）後停下。各 action 的執行方式以 Strategy 分派，主機與服務都經 Target 執行。
 import os
 import shlex
 from abc import ABC, abstractmethod
@@ -11,10 +11,11 @@ from .approvals import ApprovalError, ApprovalStore
 from .audit import AuditEntry, AuditLog
 from .config import HostConfig, RoleConfig
 from .envfiles import parse_env_names, remote_names_argv, remote_names_from_output
-from .masking import Masker
+from .masking import MASK, Masker
 from .plans import ROLLBACK_NONE, ROLLBACK_RESTORE, Plan, PlanValidator, Step, sha256_file
 from .runners import LocalRunner, RunResult, SshRunner
-from .tiers import Tier, with_compose_file
+from .secret_store import SecretStoreError
+from .tiers import Tier
 
 # 上傳：原檔存在就備份為 $2，不存在就留下 $2.absent 標記（回滾時才知道該刪除新檔）；內容經 stdin，先寫暫存檔再 mv
 _UPLOAD_SCRIPT = (
@@ -58,21 +59,31 @@ class StepStrategy(ABC):
 
 
 class ExecStep(StepStrategy):
-    """exec：argv 經 SSH 執行（docker compose 自動補 -f）；script 重算雜湊後經 stdin 交給 bash -s。"""
+    """exec：argv 交給目標執行（主機補 compose -f、服務補範圍）；stdin_secret 的值只經 stdin 送出，輸出中逐字遮掉；script 重算雜湊後經 stdin 交給 bash -s。"""
 
     def execute(self, step: Step) -> StepOutcome:
-        host = self._validator.host(step)
         if not step.script:
-            argv = with_compose_file(step.command, host.compose_file)
-            result = self.ssh(host).run(argv)
+            secret = self._secret(step)
+            stdin = secret.encode("utf-8") if secret is not None else None
+            result, argv = self._validator.target(step).run(step.command, stdin_data=stdin)
+            result = scrub(result, secret)
             return StepOutcome(result, argv, result.output)
+        host = self._validator.host(step)
         path = self._validator.referenced_files(step)["script"]
         content = path.read_bytes()
         if sha256_file(path) != step.raw["script_sha256"]:
-            raise ApprovalScriptMismatch(f"步驟 {step.id} 已拒絕：腳本 {step.script} 的雜湊與計畫不符")
+            raise StepRefused(f"步驟 {step.id} 已拒絕：腳本 {step.script} 的雜湊與計畫不符")
         argv = ["bash", "-s", "--", *step.raw.get("args", [])]
         result = self.ssh(host).run(argv, stdin_data=content)
         return StepOutcome(result, argv, result.output)
+
+    def _secret(self, step: Step) -> str | None:
+        if not step.stdin_secret:
+            return None
+        try:
+            return self._validator.secret_store().value(step.stdin_secret)
+        except SecretStoreError as exc:
+            raise StepRefused(f"步驟 {step.id} 已拒絕：{exc}") from exc
 
 
 class PutStep(StepStrategy):
@@ -138,8 +149,15 @@ class EnvPushStep(PutStep):
         )
 
 
-class ApprovalScriptMismatch(Exception):
-    """執行當下腳本雜湊與計畫不符。"""
+class StepRefused(Exception):
+    """執行當下發現步驟不能送出（腳本雜湊不符、秘密不存在、目標條件不足）。"""
+
+
+def scrub(result: RunResult, secret: str | None) -> RunResult:
+    """把本次注入的秘密值從輸出逐字換成遮罩，之後的遮罩、稽核雜湊都只看到替換後的內容。"""
+    if not secret or secret not in result.output:
+        return result
+    return RunResult(result.exit_code, result.output.replace(secret, MASK), result.duration_ms)
 
 
 STRATEGIES: dict[str, type[StepStrategy]] = {"exec": ExecStep, "put": PutStep, "env-push": EnvPushStep}
@@ -193,12 +211,15 @@ class StepRunner:
                 self._approvals.consume(self._plan.plan_id, step.id, digest)
             except ApprovalError as exc:
                 return self._refuse(step, str(exc))
+        unavailable = self._validator.target(step).preflight()
+        if unavailable:
+            return self._refuse(step, unavailable)
         if step.tier is Tier.L2 and not self._snapshot(step):
             return False
         self._say(f"▶ {step.id}（{step.tier.label}，{step.target}）")
         try:
             outcome = strategy.execute(step)
-        except ApprovalScriptMismatch as exc:
+        except StepRefused as exc:
             return self._refuse(step, str(exc))
         self._record(step, "run", outcome, digest)
         self._out.write(self._masker.mask(outcome.summary))
@@ -214,9 +235,7 @@ class StepRunner:
         return True
 
     def _verify(self, step: Step) -> bool:
-        host = self._validator.host(step)
-        argv = with_compose_file(step.verify, host.compose_file)
-        result = SshRunner(host.ssh, host.app_dir).run(argv)
+        result, argv = self._validator.target(step).run(step.verify)
         self._record(step, "verify", StepOutcome(result, argv, result.output))
         self._out.write(self._masker.mask(result.output))
         return result.exit_code == 0
@@ -234,13 +253,12 @@ class StepRunner:
             self._say(f"  {step.id} 無法回滾：{step.raw.get('rollback_note', '')}")
             return
         strategy = STRATEGIES[step.action](self._validator, self._plan)
-        host = self._validator.host(step)
+        target = self._validator.target(step)
         for action in step.rollback_actions:
             if action == ROLLBACK_RESTORE:
                 outcome = strategy.restore(step)
             else:
-                argv = with_compose_file(action, host.compose_file)
-                result = SshRunner(host.ssh, host.app_dir).run(argv)
+                result, argv = target.run(action)
                 outcome = StepOutcome(result, argv, result.output)
             self._record(step, "rollback", outcome)
             self._out.write(self._masker.mask(outcome.summary))
@@ -252,7 +270,7 @@ class StepRunner:
     def _snapshot(self, step: Step) -> bool:
         """主機設定 snapshot_before_l2 = true 時，本次執行在該主機第一個 L2 步驟前建一次快照。"""
         host = self._validator.host(step)
-        hetzner = host.hetzner
+        hetzner = host.hetzner if host is not None else None
         if hetzner is None or not hetzner.snapshot_before_l2 or host.name in self._snapshotted:
             return True
         token = os.environ.get(hetzner.token_env, "")
@@ -328,4 +346,6 @@ def describe(step: Step, validator: PlanValidator) -> str:
         return f"env-push <secrets>/{step.target}.env → {validator.remote_dest(step)}"
     if step.script:
         return f"script {step.script} {shlex.join(step.raw.get('args', []))}".rstrip()
+    if step.stdin_secret:
+        return f"{shlex.join(step.command)}  ＜stdin：services.env 的 {step.stdin_secret}，不顯示值＞"
     return shlex.join(step.command)

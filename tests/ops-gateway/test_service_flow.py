@@ -1,0 +1,399 @@
+# tests/ops-gateway/test_service_flow.py
+# service-ops 的計畫 → 核准 → 執行流程：計畫綁定角色、stdin_secret 只經 stdin 送出且不留在任何輸出與紀錄、秘密改值後核准失效、Cloudflare 新增再刪除。
+import json
+import re
+import textwrap
+
+import pytest
+
+from conftest import BASIC_HOST_OPS
+from fake_cloudflare import FakeCloudflare
+from ldops_gateway.cli import main
+from service_fakes import FakeServices
+
+SECRET_VALUE = "s3cr3t-value-9f2"
+
+SERVICE_OPS = """
+enabled = true
+project = "myapp"
+
+[services.github]
+enabled = true
+repo = "acme/myapp"
+
+[services.gitlab]
+enabled = false
+
+[services.cloudflare]
+enabled = true
+zone = "example.com"
+token_env = "CF_TOKEN"
+
+[services.woodpecker]
+enabled = true
+repo = "acme/myapp"
+"""
+
+SAME_SECRET_TWO_SERVICES = """
+role = "service-ops"
+
+[[steps]]
+id = "gh"
+target = "github"
+tier = "L2"
+command = ["gh", "secret", "set", "DEPLOY_KEY"]
+stdin_secret = "DEPLOY_KEY"
+diff = "新增 secret DEPLOY_KEY（只列名稱）"
+verify = ["gh", "secret", "list"]
+rollback = ["gh", "secret", "delete", "DEPLOY_KEY"]
+
+[[steps]]
+id = "wp"
+target = "woodpecker"
+tier = "L2"
+command = ["woodpecker-cli", "repo", "secret", "add", "--name", "DEPLOY_KEY", "--value", "@/dev/stdin"]
+stdin_secret = "DEPLOY_KEY"
+diff = "新增 secret DEPLOY_KEY（只列名稱）"
+verify = ["woodpecker-cli", "repo", "secret", "ls"]
+rollback = ["woodpecker-cli", "repo", "secret", "rm", "--name", "DEPLOY_KEY"]
+"""
+
+
+@pytest.fixture
+def env(project, tmp_path, monkeypatch, write_config):
+    state = tmp_path / "state"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    monkeypatch.setenv("LDOPS_PROJECT_DIR", str(project))
+    monkeypatch.setenv("LITTLEDUCK_OPS_STATE", str(state))
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    monkeypatch.setenv("CF_TOKEN", "cf-token-value")
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (secrets / "services.env").write_text(f"DEPLOY_KEY={SECRET_VALUE}\n")
+    write_config(SERVICE_OPS + f'\n[secrets]\nsource = "dir"\npath = "{secrets}"\n', role="service-ops")
+    return {"state": state, "tmp": tmp_path, "secrets": secrets, "fakes": FakeServices(bin_dir, tmp_path)}
+
+
+def save(env, text, capsys):
+    path = env["tmp"] / "plan.toml"
+    path.write_text(textwrap.dedent(text), encoding="utf-8")
+    code = main(["plan", "save", str(path)])
+    captured = capsys.readouterr()
+    match = re.search(r"(p-\d{8}-\d{6}-[0-9a-f]{4})", captured.out)
+    return code, (match.group(1) if match else None), captured
+
+
+def state_text(env):
+    """狀態目錄內所有檔案的內容（稽核、計畫、核准）。"""
+    return "\n".join(p.read_text(encoding="utf-8") for p in env["state"].rglob("*") if p.is_file())
+
+
+# ---------- 角色 ----------
+
+
+def test_existing_host_plan_without_role_still_saved(env, write_config, capsys):
+    # Arrange
+    write_config(BASIC_HOST_OPS)
+    text = '[[steps]]\nid = "s1"\ntarget = "production"\ncommand = ["docker", "compose", "restart", "api"]\n'
+    # Act
+    code, plan_id, _ = save(env, text, capsys)
+    # Assert
+    assert code == 0 and plan_id
+
+
+def test_mixed_targets_rejected(env, write_config, capsys):
+    # Arrange
+    write_config(BASIC_HOST_OPS)
+    text = """
+    role = "service-ops"
+    [[steps]]
+    id = "s1"
+    target = "production"
+    command = ["docker", "compose", "ps"]
+    """
+    # Act
+    code, plan_id, captured = save(env, text, capsys)
+    # Assert
+    assert code != 0 and plan_id is None
+    assert "s1" in captured.err and "production" in captured.err
+
+
+def test_disabled_service_rejected(env, capsys):
+    # Arrange
+    text = """
+    role = "service-ops"
+    [[steps]]
+    id = "s1"
+    target = "gitlab"
+    command = ["glab", "variable", "list"]
+    """
+    # Act
+    code, _, captured = save(env, text, capsys)
+    # Assert
+    assert code != 0
+    assert "gitlab" in captured.err
+
+
+def test_service_plan_without_role_is_treated_as_host_plan(env, capsys):
+    # Arrange：沒寫 role 就是 host-ops，而 host-ops 沒有啟用
+    text = '[[steps]]\nid = "s1"\ntarget = "github"\ncommand = ["gh", "secret", "list"]\n'
+    # Act
+    code, _, captured = save(env, text, capsys)
+    # Assert
+    assert code != 0
+    assert "host-ops" in captured.err
+
+
+def test_role_disabled_after_save(env, write_config, capsys):
+    # Arrange
+    code, plan_id, _ = save(env, SAME_SECRET_TWO_SERVICES, capsys)
+    assert code == 0
+    write_config('enabled = false\nproject = "myapp"\n', role="service-ops")
+    # Act
+    approve = main(["approve", plan_id, "--step", "gh"])
+    run = main(["run", plan_id])
+    # Assert
+    assert approve != 0 and run != 0
+    assert env["fakes"].calls() == []
+
+
+# ---------- 收件檢查 ----------
+
+
+def test_unknown_secret_name_rejected(env, capsys):
+    # Arrange
+    text = SAME_SECRET_TWO_SERVICES.replace('stdin_secret = "DEPLOY_KEY"', 'stdin_secret = "MISSING_KEY"', 1)
+    # Act
+    code, _, captured = save(env, text, capsys)
+    # Assert
+    assert code != 0
+    assert "MISSING_KEY" in captured.err
+    assert SECRET_VALUE not in captured.err + captured.out
+
+
+def test_literal_value_in_argv_rejected(env, capsys):
+    # Arrange
+    text = """
+    role = "service-ops"
+    [[steps]]
+    id = "s1"
+    target = "github"
+    tier = "L2"
+    command = ["gh", "secret", "set", "DEPLOY_KEY", "--body", "abc"]
+    diff = "x"
+    verify = ["gh", "secret", "list"]
+    rollback = "none"
+    rollback_note = "x"
+    """
+    # Act
+    code, _, captured = save(env, text, capsys)
+    # Assert
+    assert code != 0
+    assert "s1" in captured.err and "stdin_secret" in captured.err
+
+
+def test_stdin_secret_on_non_secret_command_rejected(env, capsys):
+    # Arrange
+    text = """
+    role = "service-ops"
+    [[steps]]
+    id = "s1"
+    target = "github"
+    tier = "L2"
+    command = ["gh", "api", "repos/acme/myapp/hooks", "--input", "-"]
+    stdin_secret = "DEPLOY_KEY"
+    diff = "x"
+    verify = ["gh", "secret", "list"]
+    rollback = "none"
+    rollback_note = "x"
+    """
+    # Act
+    code, _, captured = save(env, text, capsys)
+    # Assert
+    assert code != 0
+    assert "stdin_secret" in captured.err
+
+
+def test_stdin_secret_in_host_plan_rejected(env, write_config, capsys):
+    # Arrange
+    write_config(BASIC_HOST_OPS + f'\n[secrets]\nsource = "dir"\npath = "{env["secrets"]}"\n')
+    text = """
+    [[steps]]
+    id = "s1"
+    target = "production"
+    command = ["docker", "compose", "ps"]
+    stdin_secret = "DEPLOY_KEY"
+    """
+    # Act
+    code, _, captured = save(env, text, capsys)
+    # Assert
+    assert code != 0
+    assert "stdin_secret" in captured.err
+
+
+def test_self_provided_scope_in_plan_rejected(env, capsys):
+    # Arrange
+    text = """
+    role = "service-ops"
+    [[steps]]
+    id = "s1"
+    target = "github"
+    command = ["gh", "secret", "list", "--repo", "other/repo"]
+    """
+    # Act
+    code, _, captured = save(env, text, capsys)
+    # Assert
+    assert code != 0
+    assert "--repo" in captured.err
+
+
+# ---------- 執行 ----------
+
+
+def test_same_secret_to_two_services_never_exposed(env, capsys):
+    # Arrange
+    code, plan_id, saved = save(env, SAME_SECRET_TWO_SERVICES, capsys)
+    assert code == 0
+    assert main(["approve", plan_id, "--step", "gh"]) == 0
+    assert main(["approve", plan_id, "--step", "wp"]) == 0
+    capsys.readouterr()
+    # Act
+    run = main(["run", plan_id])
+    shown = main(["plan", "show", plan_id])
+    captured = capsys.readouterr()
+    # Assert
+    assert run == 0 and shown == 0
+    calls = env["fakes"].calls()
+    gh_set = next(c for c in calls if c["argv"][:2] == ["secret", "set"])
+    wp_add = next(c for c in calls if c["argv"][:3] == ["repo", "secret", "add"])
+    assert gh_set["argv"] == ["secret", "set", "--repo", "acme/myapp", "DEPLOY_KEY"]
+    assert gh_set["stdin"] == SECRET_VALUE
+    assert wp_add["stdin"] == SECRET_VALUE
+    assert "--repository" in wp_add["argv"]
+    assert all(SECRET_VALUE not in " ".join(c["argv"]) for c in calls)
+    assert SECRET_VALUE not in saved.out + saved.err + captured.out + captured.err
+    assert SECRET_VALUE not in state_text(env)
+
+
+def test_echoed_secret_is_masked_in_output_and_audit(env, capsys):
+    # Arrange：假 gh 把值回顯出來
+    env["fakes"].respond("gh", ["secret", "set"], f"set {SECRET_VALUE}\n")
+    _, plan_id, _ = save(env, SAME_SECRET_TWO_SERVICES, capsys)
+    main(["approve", plan_id, "--step", "gh"])
+    capsys.readouterr()
+    # Act
+    main(["run", plan_id, "--step", "gh"])
+    captured = capsys.readouterr()
+    # Assert
+    assert SECRET_VALUE not in captured.out
+    assert "‹masked›" in captured.out
+    assert SECRET_VALUE not in state_text(env)
+
+
+def test_secret_changed_after_approval_refused(env, capsys):
+    # Arrange
+    _, plan_id, _ = save(env, SAME_SECRET_TWO_SERVICES, capsys)
+    main(["approve", plan_id, "--step", "gh"])
+    (env["secrets"] / "services.env").write_text("DEPLOY_KEY=another-value\n")
+    # Act
+    run = main(["run", plan_id, "--step", "gh"])
+    # Assert
+    assert run != 0
+    assert "內容" in capsys.readouterr().err
+    assert env["fakes"].calls() == []
+
+
+def test_failed_verify_rolls_back_service_step(env, capsys):
+    # Arrange
+    env["fakes"].respond("gh", ["secret", "list"], "", exit_code=1)
+    _, plan_id, _ = save(env, SAME_SECRET_TWO_SERVICES, capsys)
+    main(["approve", plan_id, "--step", "gh"])
+    main(["approve", plan_id, "--step", "wp"])
+    # Act
+    run = main(["run", plan_id])
+    # Assert
+    assert run != 0
+    argvs = [c["argv"][:2] for c in env["fakes"].calls()]
+    assert ["secret", "delete"] in argvs
+    assert not any(c["argv"][:3] == ["repo", "secret", "add"] for c in env["fakes"].calls())
+
+
+def test_cloudflare_record_added_then_deleted(env, monkeypatch, capsys):
+    # Arrange
+    api = FakeCloudflare("example.com", "cf-token-value").start()
+    monkeypatch.setenv("LDOPS_CLOUDFLARE_API", api.url)
+    text = """
+    role = "service-ops"
+
+    [[steps]]
+    id = "add"
+    target = "cloudflare"
+    tier = "L2"
+    command = ["cf", "dns", "create", "--type", "TXT", "--name", "ldops-test", "--content", "hello"]
+    diff = "新增 TXT ldops-test.example.com"
+    verify = ["cf", "dns", "list", "--name", "ldops-test", "--type", "TXT"]
+    rollback = ["cf", "dns", "delete", "--name", "ldops-test", "--type", "TXT"]
+
+    [[steps]]
+    id = "del"
+    target = "cloudflare"
+    tier = "L2"
+    command = ["cf", "dns", "delete", "--name", "ldops-test", "--type", "TXT"]
+    diff = "刪除 TXT ldops-test.example.com"
+    verify = ["cf", "dns", "list", "--name", "ldops-test", "--absent"]
+    rollback = ["cf", "dns", "create", "--type", "TXT", "--name", "ldops-test", "--content", "hello"]
+    """
+    try:
+        code, plan_id, _ = save(env, text, capsys)
+        main(["approve", plan_id, "--step", "add"])
+        main(["approve", plan_id, "--step", "del"])
+        # Act
+        run = main(["run", plan_id])
+    finally:
+        api.stop()
+    # Assert
+    assert code == 0 and run == 0
+    methods = [r["method"] for r in api.requests if "dns_records" in r["path"]]
+    assert "POST" in methods and "DELETE" in methods
+    assert api.records == {}
+    assert "cf-token-value" not in state_text(env)
+
+
+def test_cloudflare_failed_verify_triggers_rollback(env, monkeypatch, capsys):
+    # Arrange：verify 查的名稱與新增的不同，一定失敗
+    api = FakeCloudflare("example.com", "cf-token-value").start()
+    monkeypatch.setenv("LDOPS_CLOUDFLARE_API", api.url)
+    text = """
+    role = "service-ops"
+    [[steps]]
+    id = "add"
+    target = "cloudflare"
+    tier = "L2"
+    command = ["cf", "dns", "create", "--type", "TXT", "--name", "ldops-test", "--content", "hello"]
+    diff = "新增 TXT"
+    verify = ["cf", "dns", "list", "--name", "wrong-name"]
+    rollback = ["cf", "dns", "delete", "--name", "ldops-test", "--type", "TXT"]
+    """
+    try:
+        _, plan_id, _ = save(env, text, capsys)
+        main(["approve", plan_id, "--step", "add"])
+        # Act
+        run = main(["run", plan_id])
+    finally:
+        api.stop()
+    # Assert
+    assert run != 0
+    assert api.records == {}
+
+
+def test_audit_of_service_run_records_role(env, capsys):
+    # Arrange
+    _, plan_id, _ = save(env, SAME_SECRET_TWO_SERVICES, capsys)
+    main(["approve", plan_id, "--step", "gh"])
+    # Act
+    main(["run", plan_id, "--step", "gh"])
+    # Assert
+    records = [json.loads(line) for line in (env["state"] / "audit.jsonl").read_text().splitlines()]
+    runs = [r for r in records if r["subcommand"] == "run"]
+    assert runs and all(r["role"] == "service-ops" for r in runs)

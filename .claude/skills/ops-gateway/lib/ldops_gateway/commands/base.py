@@ -7,9 +7,9 @@ from typing import TextIO
 
 from ..approvals import ApprovalStore
 from ..audit import AuditEntry, AuditLog, default_state_dir
-from ..config import ConfigError, ConfigNotFound, HostConfig, RoleConfig, load_role_config
+from ..config import ROLES, ConfigError, ConfigNotFound, HostConfig, RoleConfig, load_role_config
 from ..masking import Masker
-from ..plans import Plan, PlanError, PlanStore, PlanValidator
+from ..plans import Plan, PlanError, PlanStore, PlanValidator, is_plan_id, plan_role
 
 
 class CommandError(Exception):
@@ -55,14 +55,41 @@ class GatewayContext:
     def approval_store(self, config: RoleConfig) -> ApprovalStore:
         return ApprovalStore(default_state_dir(config.project))
 
-    def load_plan(self, config: RoleConfig, plan_id: str) -> tuple[PlanValidator, Plan]:
-        """載入已存的計畫並以目前設定重新檢查；不合格（含被改動成不合格）一律丟 CommandError。"""
-        validator = PlanValidator(config, self.project_dir)
+    def load_plan(self, plan_id: str) -> tuple[RoleConfig, PlanValidator, Plan]:
+        """找出計畫、依計畫的 role 載入已啟用的設定，再以目前設定重新檢查；不合格（含被改動成不合格）一律丟 CommandError。"""
+        if not is_plan_id(plan_id):
+            raise CommandError(f"plan id 格式不符：{plan_id}", code=2)
+        found = self._find_plan(plan_id)
+        if found is None:
+            raise CommandError(f"找不到計畫 {plan_id}（或它所屬角色的設定檔不存在）")
+        state_dir, text = found
         try:
-            plan = validator.build(plan_id, self.plan_store(config).load_text(plan_id))
+            role = plan_role(text)
         except PlanError as exc:
             raise CommandError(f"計畫 {plan_id} 無法使用：\n" + bullets(exc.problems)) from exc
-        return validator, plan
+        config = self.load_enabled(role)
+        if default_state_dir(config.project) != state_dir:
+            raise CommandError(f"計畫 {plan_id} 不在 {role} 的狀態目錄（project {config.project}），不能執行")
+        validator = PlanValidator(config, self.project_dir)
+        try:
+            plan = validator.build(plan_id, text)
+        except PlanError as exc:
+            raise CommandError(f"計畫 {plan_id} 無法使用：\n" + bullets(exc.problems)) from exc
+        return config, validator, plan
+
+    def _find_plan(self, plan_id: str) -> tuple[Path, str] | None:
+        """在各角色設定的狀態目錄中找計畫原文；設定檔缺或壞的角色略過（啟用與否之後再檢查）。"""
+        for role in ROLES:
+            try:
+                config = load_role_config(self.project_dir, role)
+            except ConfigError:
+                continue
+            state_dir = default_state_dir(config.project)
+            try:
+                return state_dir, PlanStore(state_dir).load_text(plan_id)
+            except PlanError:
+                continue
+        return None
 
     def audit(self, config: RoleConfig, **fields) -> None:
         self.audit_log(config).append(AuditEntry(project=config.project, role=config.role, **fields))
@@ -101,3 +128,17 @@ class Command(ABC):
             )
             raise CommandError(f"已拒絕：{reason}")
         return host
+
+    def require_service(self, config: RoleConfig, name: str, subcommand: str, argv: list[str]) -> None:
+        """服務必須已啟用；找不到或停用時記錄拒絕並丟 CommandError。"""
+        service = config.get_service(name)
+        reason = ""
+        if service is None:
+            reason = f"設定檔沒有服務「{name}」"
+        elif not service.enabled:
+            reason = f"服務「{name}」已停用（services.{name}.enabled = false）"
+        if reason:
+            self.ctx.audit(
+                config, subcommand=subcommand, target=name, argv=argv, tier="-", decision="refused", reason=reason
+            )
+            raise CommandError(f"已拒絕：{reason}")

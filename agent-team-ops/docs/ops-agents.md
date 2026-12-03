@@ -12,9 +12,9 @@
 | Agent | 角色 | 負責 | 本版本 |
 |-------|------|------|--------|
 | Gin | `host-ops` | 正式環境主機：容器狀態、log、環境變數名稱比對、主機強化檢查、Hetzner 主機資訊；經你核准後部署、上傳設定、推送 `.env` | 觀察＋核准後變更 |
-| Replica | `service-ops` | GitHub、GitLab、Cloudflare、Woodpecker 的設定 | 尚未提供 |
+| Replica | `service-ops` | 外部服務的設定：GitHub Actions secret／workflow、GitLab CI/CD 變數／pipeline、Woodpecker secret／pipeline、Cloudflare DNS 記錄 | 觀察＋核准後變更 |
 
-> 讀取（L0）Gin 可以直接做。重啟、部署（L1）與改設定、推送 `.env`（L2）一律要**先由你核准**：Gin 先產出計畫，你在 `/ops` 裡核准（L1 整批、L2 逐步），網關才會執行。禁止的操作（刪 volume、關防火牆等）永遠不執行。Replica 會在之後的版本提供。
+> 讀取（L0）兩個 Agent 都可以直接做。重啟、部署、觸發 pipeline（L1）與改設定、推送 `.env`、設定 secret、改 DNS（L2）一律要**先由你核准**：Agent 先產出計畫，你在 `/ops` 裡核准（L1 整批、L2 逐步），網關才會執行。禁止的操作（刪 volume、關防火牆、刪 repo、刪 zone 等）永遠不執行。兩個角色各自啟用，可以只用其中一個。
 
 ## 1. 安裝
 
@@ -29,25 +29,28 @@ curl -fsSL https://raw.githubusercontent.com/StevenShih-0402/littleduck-skills/m
 | 路徑 | 內容 | 重跑 installer 時 |
 |------|------|-------------------|
 | `.claude/agents/gin.md` | Gin 的 Agent 定義範本（含 `<!-- littleduck-role: host-ops -->`） | 同名檔或同角色標記已存在就略過 |
-| `.claude/hooks/guard-ops.sh` | 限制 Gin 的 Bash 只能呼叫 `ldops` | 已存在就略過 |
-| `.claude/commands/ops.md` | `/ops` 總指揮：計畫 → 核准 → 執行 | 已存在就略過 |
+| `.claude/agents/replica.md` | Replica 的 Agent 定義範本（含 `<!-- littleduck-role: service-ops -->`） | 同名檔或同角色標記已存在就略過 |
+| `.claude/hooks/guard-ops.sh` | 限制 Gin 與 Replica 的 Bash 只能呼叫 `ldops` | 已存在就略過 |
+| `.claude/commands/ops.md` | `/ops` 總指揮：依目標派給 Gin 或 Replica，計畫 → 核准 → 執行 | 已存在就略過（升級見第 6 節） |
 | `.claude/settings.json` | 範例：`ldops approve` 一律跳出 Claude Code 原生權限提示、禁止改寫狀態目錄 | 已存在就略過（請手動合併，見第 4 節） |
 | `.claude/skills/ops-gateway/` | 網關 `bin/ldops`（Python 3.11 以上、只用標準庫） | 每次覆寫更新 |
 | `.claude/skills/host-ops/` | Gin 的流程步驟與 playbook（查問題、環境變數比對、強化檢查、一般部署、首次佈署、更新設定） | 每次覆寫更新 |
-| `ops/host-ops.example.toml` | 設定檔範例 | 已存在就略過 |
+| `.claude/skills/service-ops/` | Replica 的流程步驟與各服務的 reference（指令分級、網關補上的範圍、secret 寫法、計畫範例） | 每次覆寫更新 |
+| `ops/host-ops.example.toml` | 主機設定檔範例 | 已存在就略過 |
+| `ops/service-ops.example.toml` | 外部服務設定檔範例 | 已存在就略過 |
 | `docs/ops-agents.md` | 本文件 | 已存在就略過 |
 
-`gin.md` 可以改名，例如改成 `kuro.md`。只要保留角色標記那一行，重跑 installer 就不會再建一份。
+`gin.md`、`replica.md` 可以改名，例如改成 `kuro.md`。只要保留角色標記那一行，重跑 installer 就不會再建一份。
 
 ## 2. 三種狀態
 
 | 狀態 | 條件 | 行為 |
 |------|------|------|
-| 未安裝 | 沒跑 `agent-team-ops` | 沒有 Gin |
-| 已安裝、未啟用 | 沒有 `ops/host-ops.toml`，或其中 `enabled = false` | Gin 開工第一步跑 `ldops status host-ops`，回報「未啟用」後停下；hook 除了 `ldops status` 全部拒絕 |
-| 已啟用 | `ops/host-ops.toml` 存在、內容正確且 `enabled = true` | 只能操作設定檔中 `enabled = true` 的主機 |
+| 未安裝 | 沒跑 `agent-team-ops` | 沒有 Gin、Replica |
+| 已安裝、未啟用 | 沒有 `ops/<角色>.toml`，或其中 `enabled = false` | Agent 開工第一步跑 `ldops status <角色>`，回報「未啟用」後停下；hook 除了 `ldops status` 全部拒絕 |
+| 已啟用 | `ops/<角色>.toml` 存在、內容正確且 `enabled = true` | 只能操作設定檔中 `enabled = true` 的主機或服務 |
 
-設定檔內容有誤時（例：`ssh` 寫成 `root@203.0.113.5`），一律視為未啟用。
+`host-ops`（Gin）看 `ops/host-ops.toml`，`service-ops`（Replica）看 `ops/service-ops.toml`，兩者互不影響。設定檔內容有誤時（例：`ssh` 寫成 `root@203.0.113.5`、`repo` 不是 `owner/name`），一律視為未啟用。
 
 ## 3. 啟用
 
@@ -103,6 +106,40 @@ curl -fsSL https://raw.githubusercontent.com/StevenShih-0402/littleduck-skills/m
    - 只看不改：對 Gin 說「看 production 最近 30 分鐘的 api log」或「比對 production 的環境變數」。
    - 要變更：`/ops production 部署 1.3.0`、`/ops production 新增 EXPORT_BUCKET`。
 
+### 啟用 Replica（外部服務）
+
+1. **準備 CLI 與憑證**：只需要準備要啟用的服務。
+
+   | 服務 | 需要 | 憑證 | token 建議的最小權限 |
+   |------|------|------|------------------|
+   | GitHub | `gh` | `gh auth login`，或 `token_env` 指定的環境變數 | fine-grained token，只授權這個 repo 的 Secrets（讀寫）、Actions（讀寫）、Metadata（讀） |
+   | GitLab | `glab` | `glab auth login`，或 `token_env` | project access token，`api` scope、Maintainer 角色，只限這個專案 |
+   | Woodpecker | `woodpecker-cli` | `woodpecker-cli setup`，或 `WOODPECKER_SERVER`／`WOODPECKER_TOKEN`、`token_env` | 個人 token；帳號只需要這個 repo 的管理權限 |
+   | Cloudflare | 不需要（網關內建 client） | `token_env` 必填 | API token，只授權這個 zone 的 `Zone:Read`、`DNS:Edit` |
+
+2. **建立設定檔**：
+
+   ```sh
+   cp ops/service-ops.example.toml ops/service-ops.toml
+   ```
+
+   依專案修改 `project`，以及每個 `services.<名稱>` 的 `enabled`、`repo`／`zone`、`token_env`，最後把最上方的 `enabled` 改成 `true`。`repo`／`zone` 就是 Replica 的操作範圍：網關會自動補上，Agent 不能自己改成別的 repo 或 zone。
+
+3. **準備秘密檔**：要讓 Replica 設定 CI secret 時，把值放在秘密目錄的 `services.env`（所有服務共用一份，格式 `NAME=value`）：
+
+   ```sh
+   $EDITOR ~/.config/littleduck/secrets/myapp/services.env
+   chmod 600 ~/.config/littleduck/secrets/myapp/services.env
+   ```
+
+   計畫只寫名稱（`stdin_secret = "DEPLOY_KEY"`），網關執行時才讀值、經 stdin 交給 CLI，值不會出現在指令參數、輸出、計畫或稽核紀錄。Replica 回報缺少某個名稱時，由你把它加進這個檔案。
+
+4. **檢查**：`ldops doctor` 會檢查已啟用服務的 CLI（並印出版本）、`token_env` 是否已設、秘密目錄；`ldops secret check` 比對 `services.env` 與各服務上的 secret 名稱。
+
+5. **試用**：
+   - 只看不改：對 Replica 說「比對 GitHub 和 Woodpecker 的 secret」或「看最近的 CI 狀態」。
+   - 要變更：`/ops github 新增 DEPLOY_KEY`、`/ops cloudflare 新增測試 TXT 記錄後刪除`。
+
 ## 4. 核准流程（`/ops`）
 
 ```mermaid
@@ -110,11 +147,11 @@ sequenceDiagram
     autonumber
     actor You as 你
     participant Main as 主對話 /ops
-    participant Gin
+    participant Gin as Gin／Replica
     participant Gw as ldops
 
     You->>Main: /ops production 部署 1.3.0
-    Main->>Gin: 計畫模式
+    Main->>Gin: 依目標派工（計畫模式）
     Gin->>Gw: 唯讀觀察
     Gin-->>Main: 計畫
     Main->>Gw: plan save
@@ -131,7 +168,8 @@ sequenceDiagram
 
 依據：`.claude/commands/ops.md`、`.claude/skills/ops-gateway/SKILL.md`。
 
-- **核准綁定內容**：網關記下每步內容的雜湊。核准之後，只要計畫、上傳的檔案、腳本、秘密檔或主機設定有任何改動，核准就失效。
+- **依目標派工**：`/ops` 的第一個字是目標。`github`、`gitlab`、`cloudflare`、`woodpecker` 派給 Replica，其餘當主機派給 Gin。一個請求同時動到主機和外部服務時，拆成兩份計畫依序處理。
+- **核准綁定內容**：網關記下每步內容的雜湊。核准之後，只要計畫、上傳的檔案、腳本、秘密檔（含 `services.env` 中被引用的值）、主機或服務設定有任何改動，核准就失效。
 - **有效期限**：`approval_ttl_minutes`（預設 30 分鐘）內要執行，過期要重新核准。
 - **用過即失效**：同一個核准只能執行一次。
 - **失敗就回滾**：某步執行失敗或健康檢查失敗時，網關會回滾這一步，再把同一次執行裡已完成的步驟由後往前回滾，然後停下。
@@ -139,7 +177,7 @@ sequenceDiagram
 
 ### 第二道確認：原生權限提示
 
-`ldops approve` 只能由主對話呼叫，Gin 被 hook 擋下。kit 的 `.claude/settings.json` 用 `permissions.ask` 讓每次 `approve` 都再跳一次 **Claude Code 自己的權限提示**，模型無法用自己的判斷取代。如果專案原本就有 `.claude/settings.json`，installer 不會覆寫，請把以下內容合併進去：
+`ldops approve` 只能由主對話呼叫，Gin 與 Replica 都被 hook 擋下。kit 的 `.claude/settings.json` 用 `permissions.ask` 讓每次 `approve` 都再跳一次 **Claude Code 自己的權限提示**，模型無法用自己的判斷取代。如果專案原本就有 `.claude/settings.json`，installer 不會覆寫，請把以下內容合併進去：
 
 ```json
 {
@@ -170,9 +208,18 @@ sequenceDiagram
 | L2 變更 | 上傳檔案、推送 `.env`、執行腳本，以及所有比對不到規則的指令 | 寫進計畫（必須附差異、驗證、回滾），你逐步核准後執行 |
 | 禁止 | `docker compose down -v`、刪除 volume、`mkfs`、`dd`、刪 `app_dir`、改 `authorized_keys`、關防火牆、`curl … \| sh`、`hcloud server delete` | 永遠拒絕，需要時你手動執行 |
 
-完整規則見 `.claude/skills/ops-gateway/SKILL.md`。設定檔的 `[policy] extra_l2` 只能把指令調嚴，不提供調鬆的選項；L1 也沒有自動核准的設定。
+外部服務（Replica）：
 
-- **遮罩**：輸出中的密碼、token、JWT、私鑰、URL 帳密、Email 都會換成 `‹masked›`；超過 200 行只留頭尾。推送 `.env` 時只顯示變數名稱的增減，不顯示值。
+| 分級 | 例子 |
+|------|------|
+| L0 讀取 | `gh secret list`、`gh run list`、`glab variable list`、`woodpecker-cli repo secret ls`、`woodpecker-cli pipeline ls`、`cf dns list` |
+| L1 操作 | `gh workflow run`、`gh run rerun`、`glab ci run`、`woodpecker-cli pipeline start` |
+| L2 變更 | 設定或刪除 secret／變數、`cf dns create`／`delete`、`gh api`、`glab api`，以及所有比對不到規則的指令 |
+| 禁止 | 刪除或封存 repo、`woodpecker-cli pipeline purge`、刪除 Cloudflare zone |
+
+完整規則見 `.claude/skills/ops-gateway/SKILL.md` 與 `.claude/skills/service-ops/references/`。設定檔的 `[policy] extra_l2` 只能把指令調嚴，不提供調鬆的選項；L1 也沒有自動核准的設定。
+
+- **遮罩**：輸出中的密碼、token、JWT、私鑰、URL 帳密、Email 都會換成 `‹masked›`；超過 200 行只留頭尾。推送 `.env` 時只顯示變數名稱的增減，不顯示值；經 `stdin_secret` 送出的值若被 CLI 回顯，也會逐字換成 `‹masked›`。
 - **狀態目錄**：`$LITTLEDUCK_OPS_STATE`，未設定時用 `~/.local/state/littleduck-ops/<project>/`，放在 repo 外，權限 700。
   - `audit.jsonl`：每次執行、拒絕、存計畫、核准各一筆，只存輸出的雜湊，不存原始輸出與秘密。查看：`.claude/skills/ops-gateway/bin/ldops audit`，只看某份計畫加 `--run <plan-id>`。
   - `plans/<plan-id>.toml`：存下的計畫。
@@ -194,6 +241,16 @@ sequenceDiagram
 
 另外，要用 `.env` 推送就需要在設定檔加上 `[secrets]`，並建立秘密目錄（第 3 節）。改完跑一次 `ldops doctor`。
 
+### 從只有 Gin 的版本升級（加入 Replica）
+
+重跑 `install.sh agent-team-ops` 時：
+
+- 新增 `.claude/agents/replica.md`、`.claude/skills/service-ops/`、`ops/service-ops.example.toml`；`ops-gateway` skill 更新成新版。
+- `.claude/hooks/guard-ops.sh` 不需要更新：它本來就接受 `service-ops` 角色。
+- `.claude/settings.json` 不需要更新：`approve` 的 ask 規則不分角色。
+- `.claude/commands/ops.md` 已存在就**不會被覆寫**。舊版只會派給 Gin，要讓 `/ops github …` 派給 Replica，請把它換成新版（`littleduck-skills/agent-team-ops/.claude/commands/ops.md`）；改過的地方再手動合併回去。
+- Replica 在你建立 `ops/service-ops.toml` 前都是未啟用，不影響 Gin。
+
 ## 7. 帳號與主機端建議（由你設定）
 
 網關只能限制 Agent 能下的指令。真正的權限邊界仍是帳號本身：
@@ -201,11 +258,12 @@ sequenceDiagram
 - **維運專用 SSH 金鑰**：設 passphrase，交給 ssh-agent，與個人金鑰分開。
 - **非 root 的 deploy 帳號**：注意加入 `docker` 群組等同 root；要更嚴就改用 rootless Docker，或用 sudoers 只允許特定指令。
 - **SSH 限制**：只用金鑰登入、防火牆限制來源 IP、啟用 fail2ban。Gin 的「主機強化檢查」可以幫你確認這些設定。
-- **token 最小範圍**：Hetzner token 只給需要的專案；各平台開 MFA。
+- **token 最小範圍**：Hetzner token 只給需要的專案；GitHub／GitLab／Cloudflare 的 token 只授權設定檔中的那個 repo 或 zone（建議權限見第 3 節）；各平台開 MFA。
+- **網關的範圍限定不是權限邊界**：網關會補上 repo／zone 並拒絕自帶範圍，但 `gh api`、`glab api` 仍可指定任意路徑（列為 L2、逐步核准）。token 本身只授權單一 repo／zone，才是真正的限制。
 - **不要用 `bypassPermissions` 執行 Claude Code**：核准流程依賴 Claude Code 的權限提示（見第 4 節）。
 - **AI 工具本身的權限**：專案若註冊了 docker MCP，它等同拿到本機 docker（接近 root）。維運 Agent 不使用任何 MCP 碰正式環境；請檢討是否還需要它。
 
 ## 8. 停用與移除
 
-- 暫停：把 `ops/host-ops.toml` 的 `enabled` 改成 `false`。
-- 移除：刪除 `.claude/agents/gin.md`、`.claude/hooks/guard-ops.sh`、`.claude/commands/ops.md`、`ops/`，以及 `.claude/settings.json` 中的 `ldops` 規則。狀態目錄可以留著，裡面是稽核紀錄、計畫與核准紀錄（過期後自然無效）。
+- 暫停：把 `ops/host-ops.toml` 或 `ops/service-ops.toml` 的 `enabled` 改成 `false`；只暫停某個服務就改該服務的 `enabled`。
+- 移除：刪除 `.claude/agents/gin.md`、`.claude/agents/replica.md`、`.claude/hooks/guard-ops.sh`、`.claude/commands/ops.md`、`ops/`，以及 `.claude/settings.json` 中的 `ldops` 規則。狀態目錄可以留著，裡面是稽核紀錄、計畫與核准紀錄（過期後自然無效）。

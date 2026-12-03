@@ -4,7 +4,6 @@ from ..approvals import ApprovalError
 from ..tiers import Tier
 from .base import Command, CommandError
 
-ROLE = "host-ops"
 USAGE = "用法：ldops approve <plan-id> --tier L1 | --step <step-id>"
 
 
@@ -15,8 +14,7 @@ class ApproveCommand(Command):
         if len(args) != 3 or args[1] not in {"--tier", "--step"}:
             raise CommandError(USAGE, code=2)
         plan_id, option, value = args
-        config = self.ctx.load_enabled(ROLE)
-        validator, plan = self.ctx.load_plan(config, plan_id)
+        config, validator, plan = self.ctx.load_plan(plan_id)
         if option == "--tier":
             if value != "L1":
                 raise CommandError("只有 L1 可以整批核准；L2 步驟請逐步核准：ldops approve <plan-id> --step <id>")

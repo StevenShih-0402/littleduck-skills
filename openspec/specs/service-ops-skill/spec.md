@@ -1,0 +1,71 @@
+# service-ops-skill Specification
+
+## Purpose
+
+`service-ops` skill：外部服務操作 Agent（Replica）的流程步驟與 references，規定它只經網關觀察 GitHub、GitLab、Cloudflare、Woodpecker，以計畫回報需要的變更，秘密只以名稱引用。
+
+## Requirements
+
+### Requirement: Service-ops work starts with an enablement check
+
+The `service-ops` skill SHALL make the agent run `ldops status service-ops` as its first step and, when service-ops is not enabled or the requested service is not among the available services, report that with the enablement instructions and stop without any other command.
+
+#### Scenario: Not enabled
+
+- **WHEN** the agent follows `service-ops` in a project without `ops/service-ops.toml`
+- **THEN** its only gateway call is `ldops status service-ops` and its report states service-ops is not enabled and how to enable it
+
+#### Scenario: Service disabled
+
+- **WHEN** `ops/service-ops.toml` is enabled with `[services.gitlab] enabled = false` and the agent is asked to change a GitLab variable
+- **THEN** the agent reports that `gitlab` is disabled and makes no further gateway call
+
+### Requirement: Service plan mode only observes and produces a plan
+
+In plan mode the skill SHALL let the agent run only `status`, `doctor`, `read`, `secret check`, `audit` and `plan show`, and SHALL have it report the observed state and, for any needed change, a complete TOML plan with top-level `role = "service-ops"` that the main conversation can save with `ldops plan save` unchanged. Each changing step SHALL carry `why`, expected tier, `verify` and `rollback`, and `diff` for L2. The agent MUST NOT save or approve the plan.
+
+#### Scenario: Secret missing on a service
+
+- **WHEN** `ldops secret check` shows `DEPLOY_KEY` exists in `services.env` but not on GitHub or Woodpecker
+- **THEN** the report contains a plan with one L2 step per service, each using `stdin_secret = "DEPLOY_KEY"`, and the agent does not run any changing command
+
+### Requirement: Secrets are referenced by name only
+
+The skill SHALL state that the agent never reads, asks for, prints or writes a secret value: plan steps reference secrets only through `stdin_secret`, values never appear in `command`, and a secret missing from `services.env` is reported for the user to add outside the repository.
+
+#### Scenario: Secret not in services.env
+
+- **WHEN** the requested secret `SENTRY_DSN` is not listed by `ldops secret check`
+- **THEN** the agent reports that the user must add `SENTRY_DSN` to the secrets directory's `services.env`, and produces no step with a literal value
+
+### Requirement: Service execution mode only runs the approved plan
+
+In execution mode the skill SHALL have the agent receive a plan id, run only `ldops plan show <plan-id>` and `ldops run <plan-id>` (optionally `--step`), never edit or re-create the plan, and report each step's result, verification, any rollback and any refusal. When the gateway refuses a step the agent SHALL stop and report instead of retrying in another form.
+
+#### Scenario: Step refused during execution
+
+- **WHEN** `ldops run p-1` refuses step `s2` as expired
+- **THEN** the agent reports the refusal and the steps already executed, and makes no further gateway call to change a service
+
+### Requirement: Service references document commands and tiers per service
+
+The skill SHALL provide `references/github.md`, `gitlab.md`, `cloudflare.md` and `woodpecker.md`, each listing the supported commands in argv form with their tier, the scope argument the gateway adds, how a secret is passed through stdin where applicable, and the CLI version the reference was written against.
+
+#### Scenario: Setting a GitHub Actions secret
+
+- **WHEN** the agent reads `references/github.md` to plan setting a repository secret
+- **THEN** it finds the step form `command = ["gh", "secret", "set", "<名稱>"]` with `stdin_secret`, tier L2, a `verify` of `gh secret list`, and a note that `--repo` is added by the gateway
+
+#### Scenario: Test DNS record
+
+- **WHEN** the agent reads `references/cloudflare.md` to add and then delete a DNS record
+- **THEN** it finds the `cf dns create` and `cf dns delete` argv forms, both L2, with `cf dns list` as the L0 verification
+
+### Requirement: Service-ops never edits code or bypasses the gateway
+
+The skill SHALL state that the agent does not modify code, CI configuration files or `ops/` settings, does not call `gh`, `glab`, `woodpecker-cli`, `curl` or any program other than `ldops`, and does not pass scope arguments (repo, zone) itself; changes to repository files are reported back for a developer agent to make in a PR.
+
+#### Scenario: Workflow file needs changing
+
+- **WHEN** the agent finds that `.github/workflows/deploy.yml` must reference a new secret
+- **THEN** it reports the needed file change for a developer agent and does not modify any file
