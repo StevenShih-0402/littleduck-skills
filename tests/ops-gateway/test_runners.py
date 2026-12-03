@@ -1,0 +1,96 @@
+# tests/ops-gateway/test_runners.py
+# 執行者：SSH 以 BatchMode、逾時、cd app_dir 與逐一引號處理送出 argv；本機執行可帶入額外環境變數。
+import shlex
+import stat
+
+from ldops_gateway.runners import LocalRunner, SshRunner
+
+
+def fake_ssh(tmp_path, monkeypatch, output="ok\n", exit_code=0):
+    """在 PATH 放一支假的 ssh：把收到的參數逐行寫進 args.txt，再印出指定輸出。"""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    args_file = tmp_path / "args.txt"
+    script = bin_dir / "ssh"
+    script.write_text(
+        f"#!/bin/sh\nprintf '%s\\n' \"$@\" > '{args_file}'\nprintf '%s' {shlex.quote(output)}\nexit {exit_code}\n"
+    )
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    return args_file
+
+
+def test_ssh_runner_uses_batch_mode_timeout_and_alias(tmp_path, monkeypatch):
+    # Arrange
+    args_file = fake_ssh(tmp_path, monkeypatch)
+    runner = SshRunner("prod-app", "/srv/myapp")
+    # Act
+    result = runner.run(["docker", "compose", "ps"])
+    # Assert
+    args = args_file.read_text().splitlines()
+    assert result.exit_code == 0
+    assert result.output == "ok\n"
+    assert args[:6] == ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "prod-app", "--"]
+
+
+def test_ssh_runner_changes_into_app_dir(tmp_path, monkeypatch):
+    # Arrange
+    args_file = fake_ssh(tmp_path, monkeypatch)
+    runner = SshRunner("prod-app", "/srv/my app")
+    # Act
+    runner.run(["uptime"])
+    # Assert
+    remote = args_file.read_text().splitlines()[-1]
+    assert remote == "cd '/srv/my app' && uptime"
+
+
+def test_ssh_runner_keeps_metacharacters_literal(tmp_path, monkeypatch):
+    # Arrange
+    args_file = fake_ssh(tmp_path, monkeypatch)
+    runner = SshRunner("prod-app", "/srv/myapp")
+    # Act
+    runner.run(["ls", "/srv/myapp;reboot"])
+    # Assert：遠端 shell 拆字後只有 ls 與單一路徑參數
+    remote = args_file.read_text().splitlines()[-1]
+    command_part = remote.split(" && ", 1)[1]
+    assert shlex.split(command_part) == ["ls", "/srv/myapp;reboot"]
+
+
+def test_ssh_runner_reports_nonzero_exit(tmp_path, monkeypatch):
+    # Arrange
+    fake_ssh(tmp_path, monkeypatch, output="boom\n", exit_code=3)
+    # Act
+    result = SshRunner("prod-app", "/srv/myapp").run(["uptime"])
+    # Assert
+    assert result.exit_code == 3
+    assert result.output == "boom\n"
+
+
+def test_local_runner_passes_extra_env(tmp_path):
+    # Arrange
+    runner = LocalRunner()
+    # Act
+    result = runner.run(["sh", "-c", 'printf "%s" "$DEMO_TOKEN_NAME"'], extra_env={"DEMO_TOKEN_NAME": "value"})
+    # Assert
+    assert result.exit_code == 0
+    assert result.output == "value"
+
+
+def test_runner_timeout_returns_124(tmp_path):
+    # Arrange
+    runner = LocalRunner(timeout=0.5)
+    # Act
+    result = runner.run(["sleep", "5"])
+    # Assert
+    assert result.exit_code == 124
+    assert "逾時" in result.output
+
+
+def test_missing_program_reported(tmp_path, monkeypatch):
+    # Arrange
+    monkeypatch.setenv("PATH", str(tmp_path))
+    # Act
+    result = SshRunner("prod-app", "/srv/myapp").run(["uptime"])
+    # Assert
+    assert result.exit_code == 127
+    assert "ssh" in result.output
