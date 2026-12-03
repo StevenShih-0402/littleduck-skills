@@ -12,8 +12,8 @@
   - `draw-mermaid` — mermaid 圖表的選圖、畫法準則與渲染驗證（驗證腳本需要 docker）
   - `issue-architect` / `backend-processor` / `frontend-processor` / `issue-integrator` — 多 Agent 流程的提案（含執行驗證觀察點）、後端實作、前端實作（兩者可中斷接續、每項任務 WIP commit，附編輯後 lint hook）、整合（檢查與執行驗證含截圖觀察點／收尾開 PR／歸檔／模擬合併隊列並合併）。讀專案 `CLAUDE.md` 的「## agent-team 設定」支援 fullstack 與 single-side 兩種結構，隨兩種 agent-team kit 一起安裝
   - `custom-review` — 多 Agent 流程的 reviewer：PR 前對照 OpenSpec 規格審查需求／測試覆蓋與邏輯，PR 中評定內建 `/code-review`、`/security-review` 的發現，隨兩種 agent-team kit 一起安裝
-  - `ops-gateway` — 維運網關 `ldops`（Python 3.11 以上、只用標準庫）：指令分級（L0／L1／L2／禁止）、唯讀執行、環境變數名稱比對、輸出遮罩、repo 外的 JSONL 稽核紀錄；隨 `agent-team-ops` 一起安裝
-  - `host-ops` — 正式環境主機操作角色的流程與唯讀 playbook（查問題、環境變數名稱比對、主機強化檢查）；隨 `agent-team-ops` 一起安裝
+  - `ops-gateway` — 維運網關 `ldops`（Python 3.11 以上、只用標準庫）：指令分級（L0／L1／L2／禁止）、唯讀執行、環境變數名稱比對、計畫收件與核准（L1 整批、L2 逐步、雜湊綁定、有效期、用過即失效）、執行與失敗回滾、輸出遮罩、repo 外的 JSONL 稽核紀錄；隨 `agent-team-ops` 一起安裝
+  - `host-ops` — 正式環境主機操作角色的流程（計畫模式／執行模式）與 playbook（查問題、環境變數名稱比對、主機強化檢查、一般部署、首次佈署、更新設定）；隨 `agent-team-ops` 一起安裝
 - `.claude/commands/` — `opsx` 等 slash 指令
 - `linear/` — Linear 回填模板（question / analyze / change）
 - `spec-sync/` — 規格同步閘門的設定檔格式與範例（專案放 `openspec/spec-sync.yaml` 才啟用）
@@ -22,7 +22,7 @@
   - **fullstack**：一個 repo 同時有前後端（例：`backend/`、`frontend/`）。五個角色（architect、後端、前端、integrator、reviewer），一份 worktree、一份變更目錄、一個 PR；後端與前端 Agent 依序派工，寫入範圍 hook 依子目錄限制
   - **single-side**：一個 repo 只有一端、只用一個開發 Agent（四個角色）
   - 兩者共用：`/ship-issue` 從提案一路自動做到合併（PR 前兩項檢查、PR 中四項檢查、模擬合併隊列，只有高風險時停下等你回覆「合併」）、`handoff.md`／`review.md` 範本、寫入範圍限制 hook；只在選對應選項時安裝
-- `agent-team-ops/` — 選用的維運 Agent 骨架：正式環境主機操作 Agent（Gin，本版本只讀）、限制其 Bash 只能呼叫 `ldops` 的 hook、設定檔範例與導入文件；裝了也要建立 `ops/host-ops.toml` 並設 `enabled = true` 才啟用（見下方「維運 Agent（選用）」）
+- `agent-team-ops/` — 選用的維運 Agent 骨架：正式環境主機操作 Agent（Gin）、限制其 Bash 只能呼叫 `ldops` 的 hook、`/ops` 總指揮指令、核准提示的 settings 範例、設定檔範例與導入文件；裝了也要建立 `ops/host-ops.toml` 並設 `enabled = true` 才啟用（見下方「維運 Agent（選用）」）
 
 ## 安裝 / 更新到其他專案
 
@@ -99,7 +99,7 @@ rm littleduck-install.sh
 | `all` | 除 agent-team kit 外的全部 `.claude/skills/`、`.claude/commands/`、`linear/`、`spec-sync/` |
 | `agent-team-fullstack` | 骨架：`CLAUDE.md`（含「## agent-team 設定」，`結構: fullstack`）、`.claude/agents/` 五個角色（architect、後端、前端、integrator、reviewer；預設名稱 hyuse／chika／yuma／osamu／shiori）、`.claude/commands/ship-issue.md`、`.claude/hooks/guard-write-scope.sh`（依子目錄限制開發 Agent）、`docs/multi-agent-workflow.md`、`openspec/handoff-template.md`、`openspec/review-template.md`；再加上角色 skill `issue-architect`、`issue-integrator`、`backend-processor`、`frontend-processor`、`custom-review` 與它們的相依（issue 流程、`openspec-*`、`draw-mermaid`、`opsx` 指令、`linear/`、`spec-sync/`） |
 | `agent-team-single-side` | 同上，但骨架只有四個角色（一個開發 Agent），`CLAUDE.md` 宣告 `結構: single-side` 與「端」（`backend` 或 `frontend`），開發 Agent 依「端」走對應的 processor skill |
-| `agent-team-ops` | 選用的維運骨架：`.claude/agents/gin.md`（正式環境主機操作，帶角色標記 `host-ops`）、`.claude/hooks/guard-ops.sh`（Bash 只能呼叫 `ldops`）、`ops/host-ops.example.toml`、`docs/ops-agents.md`；再加上 `ops-gateway` 與 `host-ops` skill。不建立 `CLAUDE.md`，也不建立正式設定檔，要自己複製範例並設 `enabled = true` 才啟用 |
+| `agent-team-ops` | 選用的維運骨架：`.claude/agents/gin.md`（正式環境主機操作，帶角色標記 `host-ops`）、`.claude/hooks/guard-ops.sh`（Bash 只能呼叫 `ldops`）、`.claude/commands/ops.md`（`/ops`）、`.claude/settings.json`（`ldops approve` 一律跳原生權限提示；已存在不覆寫）、`ops/host-ops.example.toml`、`docs/ops-agents.md`；再加上 `ops-gateway` 與 `host-ops` skill。不建立 `CLAUDE.md`，也不建立正式設定檔，要自己複製範例並設 `enabled = true` 才啟用 |
 | ~~`agent-team`~~ | 已移除（前後端分兩個 repo 的版本不再維護）；選它會報錯並指引改用上面兩個 |
 
 skill 的相依寫在 repo 根目錄的 `install.deps`；新增 skill 時若它會呼叫其他 skill、指令或模板，記得在這裡補上。
@@ -155,28 +155,32 @@ source /path/to/littleduck-skills/completions/install.bash
 
 ## 維運 Agent（選用）
 
-讓 Agent 代替你在正式環境主機上查狀態、看 log、比對環境變數，不用再切換主機複製貼上指令。本版本只有正式環境主機的 Gin，而且**只讀**：
+讓 Agent 代替你在正式環境主機上查狀態、看 log、比對環境變數、部署與更新設定，不用再切換主機複製貼上指令。本版本有正式環境主機的 Gin：
 
-- 網關只執行 L0 指令；需要重啟、部署或改設定時，Gin 會列出計畫與手動執行的單行指令。
-- 核准與執行流程、操作 GitHub／GitLab／Cloudflare／Woodpecker 的 Replica 會在之後的版本提供。
+- 讀取直接執行；重啟、部署（L1）與上傳檔案、推送 `.env`（L2）要經 `/ops`：Gin 產出計畫 → 你核准（L1 整批、L2 逐步，Claude Code 會再跳一次原生權限提示）→ 網關執行，健康檢查失敗就回滾。
+- 操作 GitHub／GitLab／Cloudflare／Woodpecker 的 Replica 會在之後的版本提供。
 
 1. 安裝：`install.sh agent-team-ops [目標專案路徑]`
 2. 在 `~/.ssh/config` 設好主機別名，確認 `ssh -o BatchMode=yes <別名> true` 能直接連上。
 3. 建立設定檔：`cp ops/host-ops.example.toml ops/host-ops.toml`，依專案修改後設 `enabled = true`。設定檔只放別名、路徑與環境變數名稱，不放秘密，可以進版控。
-4. 檢查：`.claude/skills/ops-gateway/bin/ldops doctor`
+4. 要推送 `.env` 時，在 repo 外的秘密目錄放 `<主機>.env`（設定檔 `[secrets]`）。
+5. 檢查：`.claude/skills/ops-gateway/bin/ldops doctor`
+6. 使用：`/ops production 部署 1.3.0`
 
 安全設計：
 
 - Agent 的 Bash 只能呼叫 `ldops`（hook 擋下 `ssh`、串接、重導向）。
 - 網關重新分級，比對不到規則的一律算 L2。
 - 輸出遮罩密碼、token、私鑰、Email。
-- 每次執行或拒絕寫一筆稽核紀錄到 repo 外的 `~/.local/state/littleduck-ops/<project>/`。
+- L1／L2 只在你核准後執行；核准綁定步驟內容的雜湊、有效期限內用一次就失效；禁止清單永遠拒絕。
+- 每次執行、拒絕、存計畫、核准都寫一筆稽核紀錄到 repo 外的 `~/.local/state/littleduck-ops/<project>/`。
 
 完整說明見安裝後的 `docs/ops-agents.md`（來源：[agent-team-ops/docs/ops-agents.md](agent-team-ops/docs/ops-agents.md)）。
 
 ```bash
 uvx pytest tests/ops-gateway                 # 網關測試（需要 uv；或用已安裝的 pytest）
 bash tests/agent-team-ops/guard-ops.test.sh  # Bash 限制 hook 測試
+bash tests/agent-team-ops/settings.test.sh   # settings 範例（核准提示）測試
 ```
 
 ## Remote Control（手機監看）
