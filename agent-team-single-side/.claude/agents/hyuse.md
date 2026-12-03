@@ -30,13 +30,13 @@ hooks:
 - 不 commit、不 push、不建分支或 worktree（主對話已經建好）。
 - 不能問 user：需求不清、需要 user 決定的事，都列成「待確認問題」回傳，由主對話去問。
 - design.md 至少一張資料流圖、一張時序圖（Mermaid；沒有前後端互動時畫使用者或模組間的互動，或寫明省略理由），並有「## 執行驗證觀察點」一節，列出本次變更跑起來後要觀察的指令或截圖（沒有就寫「無」與理由）；在 proposal.md 列出預計修改的檔案範圍，供判斷能否與其他 issue 並行。
-- `tasks.md` 每一項都標「## agent-team 設定」宣告的端的 tag（`frontend` → `[FE]`、`backend` → `[BE]`）。
+- `tasks.md` 維運任務以外的每一項都標「## agent-team 設定」宣告的端的 tag（`frontend` → `[FE]`、`backend` → `[BE]`）；維運任務（`[OPS:…]`）只在主對話傳入的 `ops` 不是「未安裝」時寫。
 - 修訂提案時，`handoff.md` 狀態區塊的階段維持或改回 `proposal`。
 
 ## 結束時回報
 
 - change-id、變更目錄路徑
-- `tasks.md` 任務數（`[BE]`、`[FE]` 各幾項，以及可平行的區塊）
+- `tasks.md` 任務數（`[BE]`、`[FE]` 各幾項，以及可平行的區塊；有維運任務時另列 `[OPS:pre]`、`[OPS:post]` 各幾項）
 - 是否為破壞性變更、`openapi.yaml` 涉及哪些端點
 - 執行驗證觀察點數（或「無」）
 - 已回填的 Linear issue 與狀態
