@@ -63,6 +63,22 @@ flowchart LR
 
 檢查、審查、PR 中檢查任一處退回都會回到 Yuma，共用「同一目標最多兩次」的退回上限，第三次停下交給你。判定為高風險時才停下等你回覆「合併」，其餘全自動。
 
+
+### 維運（選用）
+
+專案另外裝了維運 kit（`agent-team-ops`，Replica 負責外部服務、Gin 負責主機）時，`/ship-issue` 會在兩個時機自動派維運 Agent，你只在核准維運步驟時介入：
+
+| 步驟 | 時機 | 做什麼 |
+| --- | --- | --- |
+| 第 5.5 步 `[OPS:pre]` | PR 前審查通過後、Osamu 開 PR 之前 | 設定 CI 需要的 secret、變數，PR 一開 CI 才不會失敗 |
+| 第 10.5 步 `[OPS:post]` | 合併之後 | 推送 `.env`、部署、DNS 等，部署後跑健康檢查 |
+
+- 第 0 步以 `.claude/agents/` 的角色標記偵測維運 Agent、以 `ldops status` 判斷是否啟用，結果傳給 Hyuse；Hyuse 依此在 `tasks.md` 最後一章寫 `[OPS:pre|post][service-ops|host-ops]` 任務。
+- 核准沿用 `/ops` 的流程（L1 整批、L2 逐步）；維運失敗不算退回，停下交給你。
+- 角色已安裝但未啟用：任務行附上單行指令。`[OPS:pre]` 會停下等你手動完成；`[OPS:post]` 不停下，列在最終報告。
+- **沒裝維運 kit，或 issue 不需要維運**：不會有 `[OPS]` 任務，這兩步跳過，流程與上圖相同。
+- 設定與升級方式見 `docs/ops-agents.md`（裝了維運 kit 才有）。
+
 ## 結構宣告：「## agent-team 設定」
 
 角色 skill 與 `/ship-issue` 不寫死目錄，一律讀 repo 根目錄 `CLAUDE.md` 的這一段（欄位名不要改）：
@@ -147,7 +163,7 @@ wt/eng-123-order-export/openspec/changes/eng-123-order-export/
 | `.claude/agents/yuma.md` | sonnet；依「端」照 `/frontend-processor` 或 `/backend-processor`；PostToolUse 掛該端的 lint hook；不掛寫入限制 |
 | `.claude/agents/osamu.md` | sonnet；照 `/issue-integrator`；PreToolUse 掛 `guard-write-scope.sh integrator`；只在合併段 merge，禁止 `--admin` |
 | `.claude/agents/shiori.md` | opus；唯讀 Read／Grep／Glob；照 `/custom-review`；只回報 |
-| `.claude/commands/ship-issue.md` | 讀「## agent-team 設定」→ 建一份 worktree → Hyuse 提案並自動提交 → Yuma 實作 → Osamu 檢查 → Shiori PR 前審查 → Osamu 收尾開 PR → PR 中四項檢查 → 風險審批 → Osamu 歸檔、合併 |
+| `.claude/commands/ship-issue.md` | 讀「## agent-team 設定」→ 建一份 worktree → Hyuse 提案並自動提交 → Yuma 實作 → Osamu 檢查 → Shiori PR 前審查 → Osamu 收尾開 PR → PR 中四項檢查 → 風險審批 → Osamu 歸檔、合併；裝了維運 kit 且有 `[OPS]` 任務時，開 PR 前（5.5）與合併後（10.5）派維運 Agent |
 | `.claude/hooks/guard-write-scope.sh` | 參數是角色（`architect`、`integrator`）；管不到 Bash，靠定義檔明文禁止 |
 | `openspec/handoff-template.md`、`openspec/review-template.md` | 狀態區塊就地改值、紀錄只追加；每輪審查一節 |
 
@@ -158,6 +174,8 @@ wt/eng-123-order-export/openspec/changes/eng-123-order-export/
 | 設定不完整 | `/ship-issue` 開始時 | 補「## agent-team 設定」缺的欄位 |
 | 待確認問題 | Hyuse 提案時 | 回答 Hyuse 列出的問題 |
 | 規格免同步聲明 | Osamu 檢查通過後 | 聲明的目標、觸發路徑與理由是否成立 |
+| 維運步驟待核准 | 第 5.5、10.5 步（只有裝了維運 kit 且有 `[OPS]` 任務） | 計畫每一步做什麼、diff、verify、rollback；角色未啟用時照任務行的單行指令手動完成 |
+| 維運步驟失敗 | 第 5.5、10.5 步 | 失敗的步驟、verify 或健康檢查輸出、網關回滾的結果與 `ldops audit --run <plan-id>` |
 | 高風險 | PR 中檢查通過後 | 高風險檔案的 diff、`review.md` 的 PR 備註、PR 連結；看完回覆「合併」 |
 | 退回超過上限 | 同一目標第 3 次要退回時 | 歷次退回原因，決定怎麼處理 |
 | 衝突或 blocker | 任何時候 | 失敗原因與衝突檔案 |
