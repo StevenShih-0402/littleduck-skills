@@ -18,12 +18,15 @@
 
 ## 2. 需要補變數時
 
-每個缺少的變數各寫一個計畫步驟（見 SKILL 步驟 4）：
+`.env` 一律用 `env-push` 步驟整份推送，你不碰任何值：
 
-- `tier = "L2"`。
-- 寫出變數名稱，以及值要從哪裡取得（例：「從 ~/.config/littleduck/secrets/<project>/production.env 取得」）。**不要寫值。**
-- `manual` 給 user 一行可執行的指令。值由 user 自行填入，指令中用 `<值>` 佔位。
-- 補完後要重建容器才會生效：另列一步 `docker compose up -d`（L1）。驗證方式是再跑一次 `env check`。
+1. 在回報中列出缺少的變數名稱，請 user 把值補進 repo 外的秘密檔 `<secrets.path>/<主機>.env`（路徑見設定檔 `[secrets]`）。秘密檔是主機 `.env` 的**完整內容**，不是差異。
+2. 計畫寫一個 `env-push` 步驟（L2）：
+   - `diff` 只寫名稱，例：「新增 EXPORT_BUCKET；其餘不變」。
+   - `verify` 用 `["docker", "compose", "ps"]` 之類的 L0 指令。
+   - `rollback = "restore"`：失敗時網關會還原推送前的 `.env`。
+3. 變數要重建容器才會生效：另列一步 `docker compose up -d <服務>`（L1），`verify` 用設定檔的健康檢查。
+4. 執行後再跑一次 `env check` 確認名稱一致（L0，下一次計畫模式時做）。
 
 ## 3. 範本本身有問題時
 
