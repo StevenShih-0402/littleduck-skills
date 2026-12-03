@@ -255,3 +255,39 @@ def test_example_config_holds_no_secrets():
     assert not re.search(r"(ghp_|github_pat_|glpat-|sk_live_|BEGIN .*PRIVATE KEY)", text)
     assert data["secrets"]["source"] == "dir"
     assert not data["secrets"]["path"].startswith(("/srv", "./", "deploy"))
+
+
+SERVICE_EXAMPLE = EXAMPLE.with_name("service-ops.example.toml")
+
+
+def test_service_example_disabled_and_parses(project):
+    # Arrange
+    (project / "ops" / "service-ops.toml").write_text(SERVICE_EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+    # Act
+    config = load_role_config(project, "service-ops")
+    # Assert
+    assert config.enabled is False
+    assert {s.name for s in config.services} == {"github", "gitlab", "cloudflare", "woodpecker"}
+    assert config.secrets.source == "dir"
+
+
+def test_service_example_loads_once_everything_is_enabled(project):
+    # Arrange：照文件啟用角色與四個服務
+    text = SERVICE_EXAMPLE.read_text(encoding="utf-8").replace("enabled = false", "enabled = true")
+    (project / "ops" / "service-ops.toml").write_text(text, encoding="utf-8")
+    # Act
+    config = load_role_config(project, "service-ops")
+    # Assert
+    assert [s.name for s in config.enabled_services()] == ["github", "gitlab", "cloudflare", "woodpecker"]
+    assert config.get_service("cloudflare").token_env == "CLOUDFLARE_API_TOKEN"
+
+
+def test_service_example_holds_no_secrets():
+    # Arrange
+    text = SERVICE_EXAMPLE.read_text(encoding="utf-8")
+    # Act
+    ips = re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", text)
+    # Assert
+    assert ips == []
+    assert "@" not in text
+    assert not re.search(r"(ghp_|github_pat_|glpat-|sk_live_|BEGIN .*PRIVATE KEY)", text)

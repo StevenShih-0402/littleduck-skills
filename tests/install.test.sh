@@ -270,16 +270,50 @@ test_ops_kit_alone_installs_scaffold_and_gateway() {
     run_install agent-team-ops "${TARGET}"
     # Assert
     assert_eq "${CODE}" 0 "結束碼"
-    for f in .claude/agents/gin.md .claude/hooks/guard-ops.sh ops/host-ops.example.toml docs/ops-agents.md \
+    for f in .claude/agents/gin.md .claude/agents/replica.md .claude/hooks/guard-ops.sh \
+        ops/host-ops.example.toml ops/service-ops.example.toml docs/ops-agents.md \
         .claude/commands/ops.md .claude/settings.json \
         .claude/skills/ops-gateway/SKILL.md .claude/skills/host-ops/SKILL.md \
-        .claude/skills/host-ops/references/deploy-first.md; do
+        .claude/skills/host-ops/references/deploy-first.md \
+        .claude/skills/service-ops/SKILL.md .claude/skills/service-ops/references/woodpecker.md; do
         assert_file "${TARGET}/${f}"
     done
     [[ -x "${TARGET}/.claude/skills/ops-gateway/bin/ldops" ]] || fail "ldops 應可執行"
     [[ -x "${TARGET}/.claude/hooks/guard-ops.sh" ]] || fail "guard-ops.sh 應可執行"
     assert_no_file "${TARGET}/CLAUDE.md" "不應建立 CLAUDE.md"
     assert_no_file "${TARGET}/ops/host-ops.toml" "不應建立正式設定檔"
+    assert_no_file "${TARGET}/ops/service-ops.toml" "不應建立服務的正式設定檔"
+}
+
+test_ops_kit_rerun_adds_replica_to_previous_install() {
+    # Arrange：上一版的安裝（有 gin.md 與 ops.md，沒有 replica.md），且 user 改過 gin.md 與 ops.md
+    run_install agent-team-ops "${TARGET}"
+    rm -rf "${TARGET}/.claude/agents/replica.md" "${TARGET}/ops/service-ops.example.toml" "${TARGET}/.claude/skills/service-ops"
+    printf '\n<!-- 專案自訂 -->\n' >>"${TARGET}/.claude/agents/gin.md"
+    printf '\n<!-- 專案自訂 -->\n' >>"${TARGET}/.claude/commands/ops.md"
+    local gin_before ops_before
+    gin_before="$(cksum <"${TARGET}/.claude/agents/gin.md")"
+    ops_before="$(cksum <"${TARGET}/.claude/commands/ops.md")"
+    # Act
+    run_install agent-team-ops "${TARGET}"
+    # Assert
+    assert_eq "${CODE}" 0 "結束碼"
+    assert_file "${TARGET}/.claude/agents/replica.md" "補建 replica"
+    assert_file "${TARGET}/ops/service-ops.example.toml" "補建服務範例設定"
+    assert_file "${TARGET}/.claude/skills/service-ops/SKILL.md" "安裝 service-ops skill"
+    assert_eq "$(cksum <"${TARGET}/.claude/agents/gin.md")" "${gin_before}" "gin.md 不覆寫"
+    assert_eq "$(cksum <"${TARGET}/.claude/commands/ops.md")" "${ops_before}" "ops.md 不覆寫"
+}
+
+test_ops_kit_installed_gateway_reports_service_ops_not_enabled() {
+    # Arrange
+    run_install agent-team-ops "${TARGET}"
+    # Act
+    local out
+    out="$(cd "${TARGET}" && env -u CLAUDE_PROJECT_DIR .claude/skills/ops-gateway/bin/ldops status service-ops)"
+    # Assert
+    assert_contains "${out}" "未啟用" "未設定時回報未啟用"
+    assert_contains "${out}" "service-ops.example.toml" "說明啟用方式"
 }
 
 test_ops_kit_installed_gateway_reports_not_enabled() {

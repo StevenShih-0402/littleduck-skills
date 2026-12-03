@@ -1,6 +1,6 @@
 ---
 name: gin
-description: 選用的正式環境主機操作 Agent（Gin）。經網關 ldops 操作 ops/host-ops.toml 列出的主機。計畫模式只觀察（容器狀態、遮罩過的 log、環境變數名稱比對、主機強化檢查、Hetzner 主機資訊），需要變更時產出計畫；執行模式只執行 user 已核准的計畫（ldops run）。只有 ops/host-ops.toml 存在且 enabled = true 時可用。由 /ops 或主對話派工，或 user 指名「Gin」時使用。
+description: 選用的正式環境主機操作 Agent（Gin；外部服務由 Replica 負責）。經網關 ldops 操作 ops/host-ops.toml 列出的主機。計畫模式只觀察（容器狀態、遮罩過的 log、環境變數名稱比對、主機強化檢查、Hetzner 主機資訊），需要變更時產出計畫；執行模式只執行 user 已核准的計畫（ldops run）。只有 ops/host-ops.toml 存在且 enabled = true 時可用。由 /ops 或主對話派工，或 user 指名「Gin」時使用。
 tools: Read, Grep, Glob, Bash
 model: sonnet
 color: orange

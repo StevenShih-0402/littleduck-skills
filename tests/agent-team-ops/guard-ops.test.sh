@@ -33,6 +33,11 @@ enable_host_ops() {
         >"${PROJECT}/ops/host-ops.toml"
 }
 
+enable_service_ops() {
+    printf 'enabled = true\nproject = "myapp"\n[services.github]\nenabled = true\nrepo = "acme/myapp"\n' \
+        >"${PROJECT}/ops/service-ops.toml"
+}
+
 # 以模擬 hook JSON 執行；結果放在 OUT（stderr）與 CODE。指令以 python3 轉成 JSON，保留換行與引號
 run_hook() {
     local role="$1" command="$2" json
@@ -211,6 +216,57 @@ test_service_ops_disabled_denies_read() {
     run_hook service-ops "ldops read production -- uptime"
     # Assert
     assert_eq "${CODE}" 2 "結束碼"
+}
+
+test_service_ops_allows_secret_check() {
+    # Arrange
+    enable_service_ops
+    # Act
+    run_hook service-ops "ldops secret check"
+    # Assert
+    assert_eq "${CODE}" 0 "結束碼"
+}
+
+test_service_ops_allows_read_and_run() {
+    # Arrange
+    enable_service_ops
+    # Act
+    run_hook service-ops "ldops read github -- gh secret list"
+    local read_code="${CODE}"
+    run_hook service-ops "ldops run p-20261203-120000-ab12 --step gh"
+    # Assert
+    assert_eq "${read_code}" 0 "read 結束碼"
+    assert_eq "${CODE}" 0 "run 結束碼"
+}
+
+test_service_ops_denies_direct_cli() {
+    # Arrange
+    enable_service_ops
+    # Act
+    run_hook service-ops "gh secret set DEPLOY_KEY"
+    # Assert
+    assert_eq "${CODE}" 2 "結束碼"
+    assert_contains "${OUT}" "只能呼叫 ldops" "說明只能呼叫網關"
+}
+
+test_service_ops_denies_approve() {
+    # Arrange
+    enable_service_ops
+    # Act
+    run_hook service-ops "ldops approve p-20261203-120000-ab12 --step gh"
+    # Assert
+    assert_eq "${CODE}" 2 "結束碼"
+}
+
+test_service_ops_disabled_allows_only_status() {
+    # Arrange：service-ops 沒有設定檔
+    # Act
+    run_hook service-ops "ldops status service-ops"
+    local status_code="${CODE}"
+    run_hook service-ops "ldops secret check"
+    # Assert
+    assert_eq "${status_code}" 0 "status 結束碼"
+    assert_eq "${CODE}" 2 "secret check 結束碼"
 }
 
 # ---------- 執行 ----------

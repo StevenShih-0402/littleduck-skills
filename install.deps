@@ -26,5 +26,5 @@ issue-integrator: skill:issue-reader
 agent-team-fullstack:   skill:issue-architect skill:issue-integrator skill:backend-processor skill:frontend-processor skill:custom-review
 agent-team-single-side: skill:issue-architect skill:issue-integrator skill:backend-processor skill:frontend-processor skill:custom-review
 
-# 選用的維運 kit：網關 ldops 與 host-ops 角色 skill（service-ops 於之後的版本加入）
-agent-team-ops: skill:ops-gateway skill:host-ops
+# 選用的維運 kit：網關 ldops、host-ops（Gin）與 service-ops（Replica）角色 skill
+agent-team-ops: skill:ops-gateway skill:host-ops skill:service-ops
