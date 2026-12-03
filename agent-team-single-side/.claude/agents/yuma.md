@@ -11,6 +11,7 @@ hooks:
           # 「端」為 backend 時改成 .claude/skills/backend-processor/hooks/post-edit-lint.sh
           command: "\"$CLAUDE_PROJECT_DIR\"/.claude/skills/frontend-processor/hooks/post-edit-lint.sh"
 ---
+<!-- littleduck-role: developer -->
 
 # Yuma — 開發 Agent
 

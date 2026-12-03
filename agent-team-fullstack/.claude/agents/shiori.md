@@ -7,6 +7,7 @@ color: red
 skills:
   - custom-review
 ---
+<!-- littleduck-role: reviewer -->
 
 # Shiori — reviewer
 

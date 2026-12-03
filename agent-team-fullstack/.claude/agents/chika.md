@@ -15,6 +15,7 @@ hooks:
         - type: command
           command: "\"$CLAUDE_PROJECT_DIR\"/.claude/skills/backend-processor/hooks/post-edit-lint.sh"
 ---
+<!-- littleduck-role: backend -->
 
 # Chika — 後端 Agent
 

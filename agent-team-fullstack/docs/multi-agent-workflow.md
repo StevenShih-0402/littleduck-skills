@@ -108,7 +108,7 @@ Chika 與 Yuma 共用同一份 worktree，**先後端、後前端**依序開發�
 分工原則：
 
 - **Agent 是「誰」，skill 是「怎麼做」。** 流程步驟寫在 skill，定義檔只寫身分、邊界與交接規則。改流程只改 skill。
-- **Agent 名稱可以改。** 改定義檔檔名、frontmatter 的 `name`、`CLAUDE.md` 的 Agent 表與 `ship-issue.md` 裡的名稱即可。角色 skill 不寫 Agent 名稱，hook 參數是角色，所以重跑 installer 後不必再改 `.claude/skills/`。**改名後可以放心重跑 installer**：`.claude/agents/` 已有任何 Agent 定義（不論檔名）時，installer 不會建立範本名稱的 Agent 定義，並在輸出逐檔說明略過原因；只有 `.claude/agents/` 不存在或沒有 `*.md` 時才建立全部範本。
+- **Agent 名稱可以改。** 改定義檔檔名、frontmatter 的 `name`、`CLAUDE.md` 的 Agent 表與 `ship-issue.md` 裡的名稱即可。角色 skill 不寫 Agent 名稱，hook 參數是角色，所以重跑 installer 後不必再改 `.claude/skills/`。**改名後可以放心重跑 installer**：每份 Agent 定義在 frontmatter 後有一行角色標記 `<!-- littleduck-role: <角色> -->`，改名時保留這一行。installer 依角色判斷：同名檔或同角色的定義已存在就不建立該範本，並在輸出逐檔說明略過原因；缺少的角色才會補建。標記出現前安裝、沒有標記的舊定義仍照舊整組略過，補上標記後即可逐角色補建。
 - **權限要真的限制。** architect 不改程式碼；後端與前端 Agent 只能寫自己的子目錄；integrator 不修 bug，發現問題就退回；reviewer 只有唯讀工具。hook 管不到 Bash 寫檔，靠定義檔明文禁止。
 - **architect 用較強模型。** 規格錯了後面全錯，這一步最值得花 token；開發角色用 sonnet 控制成本。
 - **Osamu 管「有沒有過」，Shiori 管「該測的有沒有測」。** 開發 Agent 同時寫程式和測試，理解有偏差時兩者會一起錯、測試照樣通過，這是 Shiori 要補的缺口。

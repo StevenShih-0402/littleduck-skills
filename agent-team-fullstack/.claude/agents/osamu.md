@@ -10,6 +10,7 @@ hooks:
         - type: command
           command: "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/guard-write-scope.sh integrator"
 ---
+<!-- littleduck-role: integrator -->
 
 # Osamu — integrator
 

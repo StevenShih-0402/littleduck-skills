@@ -1,0 +1,175 @@
+# tests/ops-gateway/test_config.py
+# 設定檔載入與驗證：啟用判定、逐台開關、fail closed、設定檔不放秘密。
+import re
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from conftest import BASIC_HOST_OPS
+from ldops_gateway.config import ConfigError, ConfigNotFound, load_role_config
+
+
+def test_missing_config_raises_not_found(project):
+    # Arrange：沒有 ops/host-ops.toml
+    # Act / Assert
+    with pytest.raises(ConfigNotFound):
+        load_role_config(project, "host-ops")
+
+
+def test_disabled_config_loads_as_disabled(project, write_config):
+    # Arrange
+    write_config('enabled = false\nproject = "myapp"\n')
+    # Act
+    config = load_role_config(project, "host-ops")
+    # Assert
+    assert config.enabled is False
+
+
+def test_enabled_config_separates_enabled_and_disabled_hosts(project, write_config):
+    # Arrange
+    write_config(BASIC_HOST_OPS)
+    # Act
+    config = load_role_config(project, "host-ops")
+    # Assert
+    assert config.enabled is True
+    assert config.project == "myapp"
+    assert [h.name for h in config.enabled_hosts()] == ["production"]
+    assert config.get_host("staging").enabled is False
+
+
+def test_production_host_fields_are_loaded(project, write_config):
+    # Arrange
+    write_config(BASIC_HOST_OPS)
+    # Act
+    host = load_role_config(project, "host-ops").get_host("production")
+    # Assert
+    assert host.ssh == "prod-app"
+    assert host.app_dir == "/srv/myapp"
+    assert host.hetzner.server == "myapp-prod"
+    assert host.hetzner.snapshot_before_l2 is False
+
+
+def test_invalid_toml_raises_config_error(project, write_config):
+    # Arrange
+    write_config("enabled = true\nproject = \n")
+    # Act / Assert
+    with pytest.raises(ConfigError, match="TOML"):
+        load_role_config(project, "host-ops")
+
+
+@pytest.mark.parametrize("missing", ["ssh", "app_dir"])
+def test_enabled_host_missing_required_field_fails_closed(project, write_config, missing):
+    # Arrange
+    lines = [
+        "enabled = true",
+        'project = "myapp"',
+        "[hosts.production]",
+        "enabled = true",
+        'ssh = "prod-app"',
+        'app_dir = "/srv/myapp"',
+    ]
+    write_config("\n".join(line for line in lines if not line.startswith(missing)))
+    # Act / Assert
+    with pytest.raises(ConfigError, match=missing):
+        load_role_config(project, "host-ops")
+
+
+def test_disabled_host_is_not_validated(project, write_config):
+    # Arrange：停用的主機缺欄位不影響整份設定
+    write_config('enabled = true\nproject = "myapp"\n[hosts.staging]\nenabled = false\n')
+    # Act
+    config = load_role_config(project, "host-ops")
+    # Assert
+    assert config.enabled_hosts() == []
+
+
+@pytest.mark.parametrize(
+    "ssh",
+    ["root@203.0.113.5", "203.0.113.5", "2001:db8::1", "/home/me/.ssh/key", "-oProxyCommand=x"],
+)
+def test_ssh_must_be_an_alias(project, write_config, ssh):
+    # Arrange
+    write_config(
+        f'enabled = true\nproject = "myapp"\n[hosts.production]\nenabled = true\nssh = "{ssh}"\napp_dir = "/srv/myapp"\n'
+    )
+    # Act / Assert
+    with pytest.raises(ConfigError, match="ssh"):
+        load_role_config(project, "host-ops")
+
+
+@pytest.mark.parametrize("name", ["My App", "../escape", "", "a/b"])
+def test_project_name_restricted(project, write_config, name):
+    # Arrange
+    write_config(f'enabled = true\nproject = "{name}"\n')
+    # Act / Assert
+    with pytest.raises(ConfigError, match="project"):
+        load_role_config(project, "host-ops")
+
+
+def test_relative_app_dir_rejected(project, write_config):
+    # Arrange
+    write_config('enabled = true\nproject = "myapp"\n[hosts.p]\nenabled = true\nssh = "p"\napp_dir = "srv/myapp"\n')
+    # Act / Assert
+    with pytest.raises(ConfigError, match="app_dir"):
+        load_role_config(project, "host-ops")
+
+
+def test_unknown_role_rejected(project):
+    # Arrange / Act / Assert
+    with pytest.raises(ConfigError, match="角色"):
+        load_role_config(project, "developer")
+
+
+def test_service_ops_lists_enabled_services(project, write_config):
+    # Arrange
+    write_config(
+        'enabled = true\nproject = "myapp"\n[services.github]\nenabled = true\n[services.gitlab]\nenabled = false\n',
+        role="service-ops",
+    )
+    # Act
+    config = load_role_config(project, "service-ops")
+    # Assert
+    assert config.target_states() == {"github": True, "gitlab": False}
+
+
+# ---------- kit 的範例設定檔 ----------
+
+EXAMPLE = Path(__file__).resolve().parents[2] / "agent-team-ops" / "ops" / "host-ops.example.toml"
+
+
+def test_example_config_loads_once_enabled(project):
+    # Arrange：照文件把範例複製成正式檔並設 enabled = true
+    text = EXAMPLE.read_text(encoding="utf-8").replace("enabled = false                    #", "enabled = true #", 1)
+    (project / "ops" / "host-ops.toml").write_text(text, encoding="utf-8")
+    # Act
+    config = load_role_config(project, "host-ops")
+    host = config.get_host("production")
+    # Assert
+    assert config.enabled is True
+    assert host.hetzner.snapshot_before_l2 is False
+    assert host.env_file in host.deny_paths
+    assert "~/.ssh" in host.deny_paths
+
+
+def test_example_config_is_disabled_by_default(project):
+    # Arrange
+    (project / "ops" / "host-ops.toml").write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+    # Act
+    config = load_role_config(project, "host-ops")
+    # Assert
+    assert config.enabled is False
+
+
+def test_example_config_holds_no_secrets():
+    # Arrange
+    text = EXAMPLE.read_text(encoding="utf-8")
+    data = tomllib.loads(text)
+    # Act
+    ips = re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", text)
+    # Assert：只允許健康檢查用的本機回環位址
+    assert set(ips) <= {"127.0.0.1"}
+    assert "@" not in text
+    assert not re.search(r"(ghp_|github_pat_|glpat-|sk_live_|BEGIN .*PRIVATE KEY)", text)
+    assert data["secrets"]["source"] == "dir"
+    assert not data["secrets"]["path"].startswith(("/srv", "./", "deploy"))

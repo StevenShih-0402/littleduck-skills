@@ -51,7 +51,7 @@
 | `/ship-issue <id>` | 串起五個角色的總指揮：從提案一路自動做到合併，只在停下條件成立時問 user | `.claude/commands/ship-issue.md` | — | — |
 
 - 定義檔只寫身分、工具、模型、邊界與交接規則；**調整流程步驟只改 skill**。
-- **Agent 名稱可以改**：改檔名、frontmatter 的 `name` 與本表即可。角色 skill 不寫 Agent 名稱，hook 的參數是角色不是名稱，所以重跑 installer 後不必再改 `.claude/skills/`。**改名後可以放心重跑 installer**：`.claude/agents/` 已有任何 Agent 定義（不論檔名）時，installer 不會建立範本名稱的 Agent 定義，並在輸出逐檔說明略過原因；只有 `.claude/agents/` 不存在或沒有 `*.md` 時才建立全部範本。
+- **Agent 名稱可以改**：改檔名、frontmatter 的 `name` 與本表即可。角色 skill 不寫 Agent 名稱，hook 的參數是角色不是名稱，所以重跑 installer 後不必再改 `.claude/skills/`。**改名後可以放心重跑 installer**：每份 Agent 定義在 frontmatter 後有一行角色標記 `<!-- littleduck-role: <角色> -->`，改名時保留這一行。installer 依角色判斷：同名檔或同角色的定義已存在就不建立該範本，並在輸出逐檔說明略過原因；缺少的角色才會補建。標記出現前安裝、沒有標記的舊定義仍照舊整組略過，補上標記後即可逐角色補建。
 - 重跑 `install.sh agent-team-fullstack` 會更新 `.claude/skills/` 的角色 skill；本檔、Agent 定義、`ship-issue.md`、hook、範本已存在時一律略過。
 - **內建 `/code-review` 不要建立同名 skill**：同名的專案或個人 skill 會整個取代內建審查，失去 effort 調整、`--fix`、`ultra`。reviewer 用的是另取名的 `/custom-review`。
 - subagent 不能再派 subagent，也不能用 AskUserQuestion，所以要問 user 的決定都在主對話（`/ship-issue`）先問完再交棒。

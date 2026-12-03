@@ -10,6 +10,7 @@ hooks:
         - type: command
           command: "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/guard-write-scope.sh architect"
 ---
+<!-- littleduck-role: architect -->
 
 # Hyuse — architect
 

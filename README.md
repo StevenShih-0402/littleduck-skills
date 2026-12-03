@@ -12,6 +12,8 @@
   - `draw-mermaid` — mermaid 圖表的選圖、畫法準則與渲染驗證（驗證腳本需要 docker）
   - `issue-architect` / `backend-processor` / `frontend-processor` / `issue-integrator` — 多 Agent 流程的提案（含執行驗證觀察點）、後端實作、前端實作（兩者可中斷接續、每項任務 WIP commit，附編輯後 lint hook）、整合（檢查與執行驗證含截圖觀察點／收尾開 PR／歸檔／模擬合併隊列並合併）。讀專案 `CLAUDE.md` 的「## agent-team 設定」支援 fullstack 與 single-side 兩種結構，隨兩種 agent-team kit 一起安裝
   - `custom-review` — 多 Agent 流程的 reviewer：PR 前對照 OpenSpec 規格審查需求／測試覆蓋與邏輯，PR 中評定內建 `/code-review`、`/security-review` 的發現，隨兩種 agent-team kit 一起安裝
+  - `ops-gateway` — 維運網關 `ldops`（Python 3.11 以上、只用標準庫）：指令分級（L0／L1／L2／禁止）、唯讀執行、環境變數名稱比對、輸出遮罩、repo 外的 JSONL 稽核紀錄；隨 `agent-team-ops` 一起安裝
+  - `host-ops` — 正式環境主機操作角色的流程與唯讀 playbook（查問題、環境變數名稱比對、主機強化檢查）；隨 `agent-team-ops` 一起安裝
 - `.claude/commands/` — `opsx` 等 slash 指令
 - `linear/` — Linear 回填模板（question / analyze / change）
 - `spec-sync/` — 規格同步閘門的設定檔格式與範例（專案放 `openspec/spec-sync.yaml` 才啟用）
@@ -20,6 +22,7 @@
   - **fullstack**：一個 repo 同時有前後端（例：`backend/`、`frontend/`）。五個角色（architect、後端、前端、integrator、reviewer），一份 worktree、一份變更目錄、一個 PR；後端與前端 Agent 依序派工，寫入範圍 hook 依子目錄限制
   - **single-side**：一個 repo 只有一端、只用一個開發 Agent（四個角色）
   - 兩者共用：`/ship-issue` 從提案一路自動做到合併（PR 前兩項檢查、PR 中四項檢查、模擬合併隊列，只有高風險時停下等你回覆「合併」）、`handoff.md`／`review.md` 範本、寫入範圍限制 hook；只在選對應選項時安裝
+- `agent-team-ops/` — 選用的維運 Agent 骨架：正式環境主機操作 Agent（Gin，本版本只讀）、限制其 Bash 只能呼叫 `ldops` 的 hook、設定檔範例與導入文件；裝了也要建立 `ops/host-ops.toml` 並設 `enabled = true` 才啟用（見下方「維運 Agent（選用）」）
 
 ## 安裝 / 更新到其他專案
 
@@ -43,6 +46,9 @@ curl -fsSL https://raw.githubusercontent.com/StevenShih-0402/littleduck-skills/m
 
 # 一個 repo 只有一端：裝 single-side 的多 Agent 骨架
 curl -fsSL https://raw.githubusercontent.com/StevenShih-0402/littleduck-skills/main/install.sh | sh -s -- agent-team-single-side /path/to/your-project
+
+# 選用：加裝維運 Agent（可單獨安裝，也可疊在上面兩種 kit 之上）
+curl -fsSL https://raw.githubusercontent.com/StevenShih-0402/littleduck-skills/main/install.sh | sh -s -- agent-team-ops /path/to/your-project
 
 # 列出全部可選項／顯示用法
 curl -fsSL https://raw.githubusercontent.com/StevenShih-0402/littleduck-skills/main/install.sh | sh -s -- --list
@@ -93,6 +99,7 @@ rm littleduck-install.sh
 | `all` | 除 agent-team kit 外的全部 `.claude/skills/`、`.claude/commands/`、`linear/`、`spec-sync/` |
 | `agent-team-fullstack` | 骨架：`CLAUDE.md`（含「## agent-team 設定」，`結構: fullstack`）、`.claude/agents/` 五個角色（architect、後端、前端、integrator、reviewer；預設名稱 hyuse／chika／yuma／osamu／shiori）、`.claude/commands/ship-issue.md`、`.claude/hooks/guard-write-scope.sh`（依子目錄限制開發 Agent）、`docs/multi-agent-workflow.md`、`openspec/handoff-template.md`、`openspec/review-template.md`；再加上角色 skill `issue-architect`、`issue-integrator`、`backend-processor`、`frontend-processor`、`custom-review` 與它們的相依（issue 流程、`openspec-*`、`draw-mermaid`、`opsx` 指令、`linear/`、`spec-sync/`） |
 | `agent-team-single-side` | 同上，但骨架只有四個角色（一個開發 Agent），`CLAUDE.md` 宣告 `結構: single-side` 與「端」（`backend` 或 `frontend`），開發 Agent 依「端」走對應的 processor skill |
+| `agent-team-ops` | 選用的維運骨架：`.claude/agents/gin.md`（正式環境主機操作，帶角色標記 `host-ops`）、`.claude/hooks/guard-ops.sh`（Bash 只能呼叫 `ldops`）、`ops/host-ops.example.toml`、`docs/ops-agents.md`；再加上 `ops-gateway` 與 `host-ops` skill。不建立 `CLAUDE.md`，也不建立正式設定檔，要自己複製範例並設 `enabled = true` 才啟用 |
 | ~~`agent-team`~~ | 已移除（前後端分兩個 repo 的版本不再維護）；選它會報錯並指引改用上面兩個 |
 
 skill 的相依寫在 repo 根目錄的 `install.deps`；新增 skill 時若它會呼叫其他 skill、指令或模板，記得在這裡補上。
@@ -111,9 +118,9 @@ skill 的相依寫在 repo 根目錄的 `install.deps`；新增 skill 時若它�
 | 一個 repo 只有一端（例：純 API、純前端、桌面程式、CLI） | `agent-team-single-side` | 一個，依「端」走 `backend-processor` 或 `frontend-processor` |
 
 - 安裝後在專案 `CLAUDE.md` 填好「## agent-team 設定」（結構、主幹、worktree 根目錄、子目錄或端）與「## 檢查指令」；角色 skill、`/ship-issue`、寫入範圍 hook 都讀這一段，不寫死目錄。專案已有 `CLAUDE.md` 時 installer 不覆寫，要手動把 kit 的段落合併進去。
-- 骨架是「不存在才建立」：已存在的檔案（Agent 定義、`ship-issue.md`、hook、範本、`CLAUDE.md`）一律略過，不覆寫；Agent 定義另以整組判斷，`.claude/agents/` 已有任何 Agent 定義就不建立範本名稱的 Agent。本 repo 更新範本後不會自動傳到已安裝的專案；要取新版請先移除或改名舊檔再重跑，或參考 kit 目錄手動合併。
+- 骨架是「不存在才建立」：已存在的檔案（Agent 定義、`ship-issue.md`、hook、範本、`CLAUDE.md`）一律略過，不覆寫；Agent 定義另依角色標記判斷，同角色已存在就不建立該範本（見下方「Agent 名稱可以改」）。本 repo 更新範本後不會自動傳到已安裝的專案；要取新版請先移除或改名舊檔再重跑，或參考 kit 目錄手動合併。
 - 角色 skill（`issue-architect`、`issue-integrator`、`backend-processor`、`frontend-processor`、`custom-review` 與其相依）和其他 skill 一樣**每次重跑都覆寫更新**，請勿在專案內直接修改。
-- **Agent 名稱可以改**（改定義檔檔名、`name`、`CLAUDE.md` 的 Agent 表與 `ship-issue.md`）。角色 skill 只用角色稱呼、不寫 Agent 名稱，hook 的參數也是角色（`architect`、`integrator`、`backend`、`frontend`），所以重跑 installer 後不必再改 `.claude/skills/`。**改名後可以放心重跑 installer**：`.claude/agents/` 已有任何 Agent 定義（不論檔名）時，installer 不會建立範本名稱的 Agent 定義，並在輸出逐檔說明略過原因；只有 `.claude/agents/` 不存在或沒有 `*.md` 時才建立全部範本。
+- **Agent 名稱可以改**（改定義檔檔名、`name`、`CLAUDE.md` 的 Agent 表與 `ship-issue.md`）。角色 skill 只用角色稱呼、不寫 Agent 名稱，hook 的參數也是角色（`architect`、`integrator`、`backend`、`frontend`），所以重跑 installer 後不必再改 `.claude/skills/`。**改名後可以放心重跑 installer**：每份 Agent 定義在 frontmatter 後有一行角色標記 `<!-- littleduck-role: <角色> -->`，改名時保留這一行。installer 依角色判斷：同名檔或同角色的定義已存在就不建立該範本，並在輸出逐檔說明略過原因；缺少的角色才會補建。標記出現前安裝、沒有標記的舊定義仍照舊整組略過，補上標記後即可逐角色補建。
 - 完整說明見 kit 內的 `docs/multi-agent-workflow.md`。
 
 #### 從舊版 agent-team 遷移
@@ -145,6 +152,32 @@ source /path/to/littleduck-skills/completions/install.bash
 **可重複執行**：再跑一次即就地更新到最新版本，不會產生重複或巢狀副本。缺少的目標目錄會自動建立。
 
 > 注意：安裝會以本 repo 的版本覆寫目標專案中同名的 skill、指令與模板（`CLAUDE.md` 與 agent-team kit 骨架除外），請勿在目標專案直接修改這些檔案。
+
+## 維運 Agent（選用）
+
+讓 Agent 代替你在正式環境主機上查狀態、看 log、比對環境變數，不用再切換主機複製貼上指令。本版本只有正式環境主機的 Gin，而且**只讀**：
+
+- 網關只執行 L0 指令；需要重啟、部署或改設定時，Gin 會列出計畫與手動執行的單行指令。
+- 核准與執行流程、操作 GitHub／GitLab／Cloudflare／Woodpecker 的 Replica 會在之後的版本提供。
+
+1. 安裝：`install.sh agent-team-ops [目標專案路徑]`
+2. 在 `~/.ssh/config` 設好主機別名，確認 `ssh -o BatchMode=yes <別名> true` 能直接連上。
+3. 建立設定檔：`cp ops/host-ops.example.toml ops/host-ops.toml`，依專案修改後設 `enabled = true`。設定檔只放別名、路徑與環境變數名稱，不放秘密，可以進版控。
+4. 檢查：`.claude/skills/ops-gateway/bin/ldops doctor`
+
+安全設計：
+
+- Agent 的 Bash 只能呼叫 `ldops`（hook 擋下 `ssh`、串接、重導向）。
+- 網關重新分級，比對不到規則的一律算 L2。
+- 輸出遮罩密碼、token、私鑰、Email。
+- 每次執行或拒絕寫一筆稽核紀錄到 repo 外的 `~/.local/state/littleduck-ops/<project>/`。
+
+完整說明見安裝後的 `docs/ops-agents.md`（來源：[agent-team-ops/docs/ops-agents.md](agent-team-ops/docs/ops-agents.md)）。
+
+```bash
+uvx pytest tests/ops-gateway                 # 網關測試（需要 uv；或用已安裝的 pytest）
+bash tests/agent-team-ops/guard-ops.test.sh  # Bash 限制 hook 測試
+```
 
 ## Remote Control（手機監看）
 

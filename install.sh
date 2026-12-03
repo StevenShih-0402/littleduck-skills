@@ -5,9 +5,12 @@
 #   <skill 名稱>  該 skill 與它在 install.deps 宣告的相依（其他 skill、指令、linear/ 模板、spec-sync/ 說明）
 #   all                     除 agent-team kit 以外的全部 skills、commands、linear/ 模板、spec-sync/ 說明
 #   agent-team-fullstack    多 Agent 流程骨架：一個 repo 同時有前後端（已存在的檔案一律略過；
-#                           .claude/agents/ 已有任何 Agent 定義時，範本 Agent 定義整組不建立），
+#                           範本 Agent 依角色標記 <!-- littleduck-role: <角色> --> 判斷：同名檔或同角色已存在就不建立，
+#                           目標有未標記角色的舊 Agent 定義時整組不建立），
 #                           加上 install.deps 該列宣告的角色 skill 及其相依（每次覆寫更新）
 #   agent-team-single-side  多 Agent 流程骨架：一個 repo 只有一端、一個開發 Agent（同上）
+#   agent-team-ops          選用的維運 Agent 骨架（Gin、Bash 限制 hook、設定檔範例），加上網關與 host-ops skill；
+#                           可單獨安裝或疊在上面兩種 kit 之上，未標記角色的舊 Agent 定義不影響它
 # 舊選項 agent-team（前後端分兩個 repo）已移除，選它會報錯並指引改用上面兩個。
 # 除 agent-team kit 外，目標專案沒有 CLAUDE.md 時會一併建立通用開發習慣的 CLAUDE.md（已存在則不覆寫）。
 #
@@ -132,7 +135,7 @@ else
   SOURCE_DESC=$REPO_DIR
 fi
 DEPS_FILE="$REPO_DIR/install.deps"
-KIT_NAMES="agent-team-fullstack agent-team-single-side"
+KIT_NAMES="agent-team-fullstack agent-team-single-side agent-team-ops"
 
 # --- 可選項：.claude/skills/ 下的目錄名 + all + 兩種 agent-team kit ---
 list_names() {
@@ -157,6 +160,7 @@ usage() {
   echo "  all                    = 除 agent-team kit 以外全部"
   echo "  agent-team-fullstack   = 多 Agent 流程骨架（一個 repo 有前後端；已存在的檔案不覆寫）＋角色 skill"
   echo "  agent-team-single-side = 多 Agent 流程骨架（一個 repo 只有一端、一個開發 Agent）＋角色 skill"
+  echo "  agent-team-ops         = 選用的維運 Agent（正式環境主機，本版本只讀）＋網關；需另建 ops/host-ops.toml 才啟用"
 }
 
 # --- 解析參數 ---
@@ -181,7 +185,7 @@ is_skill() {
 }
 
 case $SELECTION in
-  all|agent-team-fullstack|agent-team-single-side) ;;
+  all|agent-team-fullstack|agent-team-single-side|agent-team-ops) ;;
   agent-team)
     echo "錯誤：agent-team（前後端分兩個 repo）已移除。" >&2
     echo "請依專案結構改用：" >&2
@@ -244,32 +248,72 @@ install_claude_md() {
   fi
 }
 
-# has_agent_definitions：目標的 .claude/agents/ 第一層有任何 *.md（不論檔名）即成立
-has_agent_definitions() {
+# role_of <檔案>：印出 Agent 定義內的角色標記 <!-- littleduck-role: <角色> --> 的值，沒有標記則印空字串
+role_of() {
+  sed -n 's/^<!-- littleduck-role: \([a-z0-9-]*\) -->[[:space:]]*$/\1/p' "$1" | head -n 1
+}
+
+# snapshot_agents：記錄目標 .claude/agents/ 第一層既有的角色（EXISTING_ROLES）與是否有未標記角色的定義（HAD_UNMARKED）
+snapshot_agents() {
+  EXISTING_ROLES=' '
+  HAD_UNMARKED=0
   for f in "$TARGET"/.claude/agents/*.md; do
-    [ -e "$f" ] && return 0
+    [ -e "$f" ] || continue
+    role=$(role_of "$f")
+    if [ -n "$role" ]; then
+      EXISTING_ROLES="$EXISTING_ROLES$role "
+    else
+      HAD_UNMARKED=1
+    fi
   done
-  return 1
+}
+
+# is_core_kit：所選 kit 是否為開發流程的核心 kit（未標記的舊 Agent 定義只擋這兩種）
+is_core_kit() {
+  case $SELECTION in
+    agent-team-fullstack|agent-team-single-side) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# agent_skip_reason <kit 內相對路徑>：範本 Agent 不該建立時印出原因，該建立時印空字串
+agent_skip_reason() {
+  template_role=$(role_of "$KIT_DIR/$1")
+  if [ -n "$template_role" ]; then
+    case $EXISTING_ROLES in
+      *" $template_role "*)
+        echo ".claude/agents/ 已有角色 $template_role 的 Agent 定義"
+        return 0
+        ;;
+    esac
+  fi
+  if [ "$HAD_UNMARKED" -eq 1 ] && is_core_kit; then
+    echo ".claude/agents/ 已有未標記角色的 Agent 定義，不建立範本 Agent"
+  fi
 }
 
 # install_kit：逐檔複製所選 agent-team kit 的骨架到目標根目錄，已存在的檔案略過；
-# 目標安裝前已有 Agent 定義（可能改過名）時，範本 Agent 定義整組不建立，避免出現兩套 Agent
+# 範本 Agent 定義依角色判斷：目標安裝前已有同角色（可能改過名）就不建立，避免出現兩個同角色的 Agent；
+# 目標有未標記角色的舊定義時，核心 kit 的範本整組不建立（標記出現前安裝的專案，行為與舊版相同）
 install_kit() {
   KIT_DIR="$REPO_DIR/$SELECTION"
   skipped=0
   agents_skipped=0
-  # 必須在迴圈前判斷：迴圈中建立的第一個範本不能讓其餘範本被略過
-  had_agents=0
-  has_agent_definitions && had_agents=1
+  # 必須在迴圈前記錄：迴圈中建立的範本不能影響其餘範本的判斷
+  snapshot_agents
   # 檔名不含空白與換行（由本 repo 控制），可安全逐行讀取
   file_list=$(mktemp)
   (cd "$KIT_DIR" && find . -type f | sed 's|^\./||' | sort) > "$file_list"
   while IFS= read -r rel; do
+    reason=
+    if is_agent_template "$rel"; then
+      reason=$(agent_skip_reason "$rel")
+    fi
     if [ -e "$TARGET/$rel" ]; then
       echo "  略過（已存在）：$rel"
       skipped=$((skipped + 1))
-    elif [ "$had_agents" -eq 1 ] && is_agent_template "$rel"; then
-      echo "  略過（.claude/agents/ 已有 Agent 定義，不建立範本名稱的 Agent）：$rel"
+    elif [ -n "$reason" ]; then
+      echo "  略過（$reason）：$rel"
       skipped=$((skipped + 1))
       agents_skipped=$((agents_skipped + 1))
     else
@@ -283,7 +327,13 @@ install_kit() {
   echo "完成：$SELECTION 骨架已安裝到 $TARGET（略過 $skipped 個既有檔案）"
   echo "提示：範本更新不會覆寫已存在的檔案；要取新版請先移除或改名舊檔再重跑。"
   if [ "$agents_skipped" -gt 0 ]; then
-    echo "提示：目標已有 Agent 定義，未建立 $agents_skipped 個範本名稱的 Agent；要取範本請參考 littleduck-skills repo 的 $SELECTION/.claude/agents/ 手動合併。"
+    echo "提示：未建立 $agents_skipped 個範本 Agent（原因見上方）；要取範本請參考 littleduck-skills repo 的 $SELECTION/.claude/agents/ 手動合併。"
+    if [ "$HAD_UNMARKED" -eq 1 ] && is_core_kit; then
+      echo "提示：在既有 Agent 定義的 frontmatter 後加上 <!-- littleduck-role: <角色> -->，之後重跑就能只補建缺少的角色。"
+    fi
+  fi
+  if [ "$SELECTION" = agent-team-ops ] && [ ! -e "$TARGET/ops/host-ops.toml" ]; then
+    echo "下一步：cp ops/host-ops.example.toml ops/host-ops.toml，依專案修改並設 enabled = true，再執行 .claude/skills/ops-gateway/bin/ldops doctor（見 docs/ops-agents.md）。"
   fi
 }
 
@@ -354,7 +404,7 @@ install_selected() {
 }
 
 case $SELECTION in
-  agent-team-fullstack|agent-team-single-side)
+  agent-team-fullstack|agent-team-single-side|agent-team-ops)
     # 先讀清單再裝骨架：kit 列格式錯誤時，指令替換失敗會讓 set -e 在寫入任何檔案前中止
     role_skills=$(kit_skills)
     install_kit
