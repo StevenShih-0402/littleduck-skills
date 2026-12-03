@@ -22,7 +22,7 @@
 - `agent-team-fullstack/`、`agent-team-single-side/` — 多 Agent 開發工作流的兩種骨架與導入文件，都是「一個 repo、從 repo 根目錄啟動」：
   - **fullstack**：一個 repo 同時有前後端（例：`backend/`、`frontend/`）。五個角色（architect、後端、前端、integrator、reviewer），一份 worktree、一份變更目錄、一個 PR；後端與前端 Agent 依序派工，寫入範圍 hook 依子目錄限制
   - **single-side**：一個 repo 只有一端、只用一個開發 Agent（四個角色）
-  - 兩者共用：`/ship-issue` 從提案一路自動做到合併（PR 前兩項檢查、PR 中四項檢查、模擬合併隊列，只有高風險時停下等你回覆「合併」）、`handoff.md`／`review.md` 範本、寫入範圍限制 hook；只在選對應選項時安裝
+  - 兩者共用：`/ship-issue` 從提案一路自動做到合併（PR 前兩項檢查、PR 中四項檢查、模擬合併隊列，只有高風險時停下等你回覆「合併」；另外裝了 `agent-team-ops` 時，會在開 PR 前與合併後自動派 Replica／Gin 處理 `[OPS]` 維運任務，只在核准維運步驟時停下）、`handoff.md`／`review.md` 範本、寫入範圍限制 hook；只在選對應選項時安裝
 - `agent-team-ops/` — 選用的維運 Agent 骨架：正式環境主機操作 Agent（Gin）與外部服務操作 Agent（Replica）、限制其 Bash 只能呼叫 `ldops` 的 hook、`/ops` 總指揮指令、核准提示的 settings 範例、設定檔範例與導入文件；裝了也要建立 `ops/host-ops.toml` 或 `ops/service-ops.toml` 並設 `enabled = true` 才啟用（見下方「維運 Agent（選用）」）
 
 ## 安裝 / 更新到其他專案
@@ -171,6 +171,8 @@ source /path/to/littleduck-skills/completions/install.bash
 4. 秘密值放在 repo 外的秘密目錄（設定檔 `[secrets]`）：推送 `.env` 用 `<主機>.env`，CI secret 用共用的 `services.env`。外部服務的 token 請只授權單一 repo／zone。
 5. 檢查：`.claude/skills/ops-gateway/bin/ldops doctor`
 6. 使用：`/ops production 部署 1.3.0`、`/ops github 新增 DEPLOY_KEY`
+
+**搭配 `/ship-issue`**：同時裝了 agent-team kit 時，architect 會把需要的維運寫成 `tasks.md` 的 `[OPS:pre]`（開 PR 前，例：CI secret）與 `[OPS:post]`（合併後，例：推送 `.env`、部署並跑健康檢查）任務，`/ship-issue` 在對的時機派 Replica 或 Gin，你只在核准維運步驟時介入；角色未啟用時任務附單行指令讓你手動執行。既有專案要手動合併新版 `ship-issue.md`、`handoff-template.md`（見 `docs/ops-agents.md` 第 6、9 節）。
 
 已裝過只有 Gin 的版本：重跑 installer 會補上 Replica，但既有的 `.claude/commands/ops.md` 不會覆寫，要手動換成新版才能派給 Replica（見 `docs/ops-agents.md` 第 6 節）。
 

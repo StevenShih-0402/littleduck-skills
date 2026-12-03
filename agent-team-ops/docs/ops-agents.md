@@ -251,6 +251,21 @@ sequenceDiagram
 - `.claude/commands/ops.md` 已存在就**不會被覆寫**。舊版只會派給 Gin，要讓 `/ops github …` 派給 Replica，請把它換成新版（`littleduck-skills/agent-team-ops/.claude/commands/ops.md`）；改過的地方再手動合併回去。
 - Replica 在你建立 `ops/service-ops.toml` 前都是未啟用，不影響 Gin。
 
+### 升級既有 agent-team 專案（讓 `/ship-issue` 自動派維運）
+
+專案同時裝了 `agent-team-fullstack` 或 `agent-team-single-side` 時，重跑**該 kit** 的 installer：
+
+- `issue-architect`、`issue-integrator` 兩個角色 skill 會更新：architect 會寫 `[OPS]` 任務，integrator 不把未勾選的 `[OPS]` 任務當成未完成。
+- 以下檔案已存在就**不會被覆寫**，請從 littleduck-skills 的 kit 目錄手動合併：
+
+| 檔案 | 要合併的段落 |
+|------|-------------|
+| `.claude/commands/ship-issue.md` | 開場的維運 Agent 說明、「停下條件」新增的三列、「退回規則」的「維運步驟失敗不算退回」、第 0 步第 6 點（偵測維運 Agent）、第 2 步派 Hyuse 帶 `ops`、第 5.5 步、7.1 CI 失敗先比對維運任務、第 10.5 步、第 11 步的維運清單與 worktree 提醒、文末「不需要維運的 issue」 |
+| `openspec/handoff-template.md` | 階段註解與階段值的 `ops-pre`、`ops-post`，以及「## 維運紀錄」表格 |
+| `CLAUDE.md` | 「交接規則」的階段鏈與停下條件、「層層把關」的合併後維運列與說明 |
+
+- **只更新 skill、沒合併 `ship-issue.md` 時**：新版 architect 收不到 `ops` 參數會停下並提示你更新 `ship-issue.md`（或在派工 prompt 補 `ops：未安裝`），不會靜默產出缺維運任務的提案。
+
 ## 7. 帳號與主機端建議（由你設定）
 
 網關只能限制 Agent 能下的指令。真正的權限邊界仍是帳號本身：
@@ -267,3 +282,19 @@ sequenceDiagram
 
 - 暫停：把 `ops/host-ops.toml` 或 `ops/service-ops.toml` 的 `enabled` 改成 `false`；只暫停某個服務就改該服務的 `enabled`。
 - 移除：刪除 `.claude/agents/gin.md`、`.claude/agents/replica.md`、`.claude/hooks/guard-ops.sh`、`.claude/commands/ops.md`、`ops/`，以及 `.claude/settings.json` 中的 `ldops` 規則。狀態目錄可以留著，裡面是稽核紀錄、計畫與核准紀錄（過期後自然無效）。
+
+## 9. 與 `/ship-issue` 整合
+
+同時裝了 agent-team kit 時，`/ship-issue` 會在需要維運的 issue 中自動派 Replica 或 Gin，你只在核准維運步驟時介入。沒裝維運 kit 的專案流程完全不變。
+
+| 時機 | `/ship-issue` 步驟 | 任務標記 | 例子 |
+|------|-------------------|----------|------|
+| PR 前審查通過後、開 PR 之前 | 第 5.5 步 | `[OPS:pre]` | CI 需要的 secret、CI 變數（PR 一開就會跑 CI） |
+| 合併之後 | 第 10.5 步 | `[OPS:post]` | 主機 `.env` 新變數、部署與健康檢查、DNS 記錄 |
+
+- **誰決定要不要維運**：`/ship-issue` 第 0 步以 `.claude/agents/` 的角色標記判斷是否安裝、以 `ldops status` 判斷是否啟用，傳給 architect；architect 依 issue 內容在 `tasks.md` 最後一章寫 `[OPS:<pre|post>][<service-ops|host-ops>]` 任務。
+- **你在哪裡被問**：每一份維運計畫照第 4 節的 `/ops` 流程問你核准（L1 整批、L2 逐步），`ldops approve` 仍會跳原生權限提示。核准後主對話派 Agent 執行，結果記在 `handoff.md` 的「## 維運紀錄」與 `audit.jsonl`。
+- **角色未啟用**（已安裝、沒有 `ops/<角色>.toml` 或 `enabled = false`）：任務行會附一條完整的單行指令（秘密值從 stdin 或你的檔案讀入，不會寫進指令）。`[OPS:pre]` 會停下等你手動做完並回覆；`[OPS:post]` 已在合併之後，不停下，列在最終報告。
+- **失敗**：網關回滾後 `/ship-issue` 停下，不算退回、不退回開發 Agent。`[OPS:pre]` 失敗時不會開 PR。
+- **未安裝**（`.claude/agents/` 沒有任何維運角色標記）：architect 不寫 `[OPS]` 任務，第 5.5、10.5 步跳過；新的環境變數只會寫在 `design.md` 的部署備註，由你自行處理。
+- 合併後的維運紀錄只寫在 worktree（分支已合併，不另開 commit），移除 worktree 前先看過；稽核以 `ldops audit --run <plan-id>` 為準。

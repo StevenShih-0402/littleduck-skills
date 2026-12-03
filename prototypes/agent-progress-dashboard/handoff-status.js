@@ -17,10 +17,18 @@ const STAGE_MAP = {
   frontend: { key: "develop", label: "開發", side: "frontend" },
   integrating: { key: "integrating", label: "檢查" },
   reviewing: { key: "reviewing", label: "PR 前審查" },
+  "ops-pre": { key: "ops-pre", label: "維運（PR 前）", phase: "pre" },
   "pr-checking": { key: "pr-checking", label: "PR 中檢查" },
   "awaiting-approval": { key: "awaiting-approval", label: "等待審批" },
   archived: { key: "merge-queue", label: "合併隊列" },
+  "ops-post": { key: "ops-post", label: "維運（部署）", phase: "post" },
 };
+
+/** 維運階段找不到對應任務時的預設角色：PR 前多半是 CI secret，合併後多半是部署 */
+const OPS_DEFAULT_ROLE = { pre: "service-ops", post: "host-ops" };
+
+/** 維運任務行：`- [ ] 3.1 [OPS:pre][service-ops] …` */
+const OPS_TASK = /^\s*[-*]\s*\[([^\]]*)\]\s*(\S+)\s*\[OPS:(pre|post)\]\[(service-ops|host-ops)\]/;
 
 /** 取出「## 狀態」到下一個 `## ` 標題或水平線之間的文字；沒有就回傳 null */
 function extractStatusBlock(text) {
@@ -88,12 +96,33 @@ const STAGE_ROLE = {
 
 /**
  * 依畫面階段決定負責角色；無法辨識時回傳 null。
- * @param {{key:string,side?:string}} stage mapStage 的結果
- * @returns {"architect"|"backend"|"frontend"|"integrator"|"reviewer"|"orchestrator"|"user"|null}
+ * 維運階段用 buildProgress 依 tasks.md 決定的 opsRole，沒有時（只呼叫 mapStage）用預設角色。
+ * @param {{key:string,side?:string,phase?:"pre"|"post",opsRole?:string}} stage mapStage 或 buildProgress 的結果
+ * @returns {"architect"|"backend"|"frontend"|"integrator"|"reviewer"|"orchestrator"|"user"|"service-ops"|"host-ops"|null}
  */
 export function roleForStage(stage) {
   if (stage.key === "develop") return stage.side ?? null;
+  if (stage.phase) return stage.opsRole ?? OPS_DEFAULT_ROLE[stage.phase];
   return STAGE_ROLE[stage.key] ?? null;
+}
+
+/**
+ * 決定維運階段由哪個維運角色負責：先看「下一步」指到的 [OPS] 任務，
+ * 再看同時機第一個未勾選的 [OPS] 任務，都沒有就用預設角色。
+ * @param {"pre"|"post"} phase 維運時機
+ * @param {string} next 狀態區塊的「下一步」
+ * @param {string|undefined|null} tasksText tasks.md 全文
+ */
+function resolveOpsRole(phase, next, tasksText) {
+  const tasks = (tasksText ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.match(OPS_TASK))
+    .filter(Boolean)
+    .map(([, mark, number, taskPhase, role]) => ({ done: mark.trim().toLowerCase() === "x", number, phase: taskPhase, role }));
+  const pointed = tasks.find((task) => task.number === (next ?? "").trim());
+  if (pointed) return pointed.role;
+  const pending = tasks.find((task) => task.phase === phase && !task.done);
+  return pending ? pending.role : OPS_DEFAULT_ROLE[phase];
 }
 
 const SIDE_LABEL = { backend: "後端", frontend: "前端" };
@@ -117,10 +146,14 @@ export function buildLane({ structure, side }) {
     ...develop,
     { key: "integrating", label: "檢查" },
     { key: "reviewing", label: "PR 前審查" },
+    // 只有 tasks.md 有 [OPS:pre] 任務才會經過
+    { key: "ops-pre", label: "維運（PR 前）", optional: true },
     { key: "pr-checking", label: "PR 中檢查" },
     // 只有高風險才會經過，低／中風險直接跳過
     { key: "awaiting-approval", label: "等待審批", optional: true },
     { key: "merge-queue", label: "合併隊列" },
+    // 只有 tasks.md 有 [OPS:post] 任務才會經過
+    { key: "ops-post", label: "維運（部署）", optional: true },
   ];
 }
 
@@ -148,7 +181,7 @@ export function parsePause(reason) {
  */
 export function countTasks(tasksText) {
   if (tasksText == null) return null;
-  const count = { done: 0, total: 0, backend: { done: 0, total: 0 }, frontend: { done: 0, total: 0 } };
+  const count = { done: 0, total: 0, backend: { done: 0, total: 0 }, frontend: { done: 0, total: 0 }, ops: { done: 0, total: 0 } };
   for (const line of tasksText.split(/\r?\n/)) {
     const match = line.match(/^\s*[-*]\s*\[([^\]]*)\]\s*(.*)$/);
     if (!match) continue;
@@ -156,6 +189,7 @@ export function countTasks(tasksText) {
     const buckets = [count];
     if (/\[BE\]/.test(match[2])) buckets.push(count.backend);
     if (/\[FE\]/.test(match[2])) buckets.push(count.frontend);
+    if (/\[OPS:/.test(match[2])) buckets.push(count.ops);
     for (const bucket of buckets) {
       bucket.total += 1;
       if (done) bucket.done += 1;
@@ -184,7 +218,8 @@ export function pickChangeDir(dirs, changeId) {
  */
 export function buildProgress(input) {
   const status = parseStatus(input.handoff);
-  const stage = mapStage(status ? status.stage : "");
+  const mapped = mapStage(status ? status.stage : "");
+  const stage = mapped.phase ? { ...mapped, opsRole: resolveOpsRole(mapped.phase, status?.next, input.tasks) } : mapped;
   const cells = buildLane(input);
   const currentIndex = findCurrentIndex(cells, stage, input.structure);
   const lane = cells.map((cell, index) => ({

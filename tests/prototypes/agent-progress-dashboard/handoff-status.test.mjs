@@ -137,9 +137,11 @@ describe("handoff 階段對應畫面階段", () => {
     ["frontend", "開發"],
     ["integrating", "檢查"],
     ["reviewing", "PR 前審查"],
+    ["ops-pre", "維運（PR 前）"],
     ["pr-checking", "PR 中檢查"],
     ["awaiting-approval", "等待審批"],
     ["archived", "合併隊列"],
+    ["ops-post", "維運（部署）"],
   ];
   for (const [raw, label] of cases) {
     it(`${raw} → ${label}`, () => {
@@ -171,7 +173,7 @@ describe("依結構決定顯示的階段列", () => {
 
     // Assert
     const labels = progress.lane.map((cell) => cell.label);
-    assert.deepEqual(labels, ["提案", "後端", "前端", "檢查", "PR 前審查", "PR 中檢查", "等待審批", "合併隊列"]);
+    assert.deepEqual(labels, ["提案", "後端", "前端", "檢查", "PR 前審查", "維運（PR 前）", "PR 中檢查", "等待審批", "合併隊列", "維運（部署）"]);
     assert.equal(currentCell(progress).label, "後端");
     assert.equal(progress.lane[0].state, "done");
     assert.equal(progress.lane[2].state, "todo");
@@ -186,8 +188,33 @@ describe("依結構決定顯示的階段列", () => {
 
     // Assert
     const labels = progress.lane.map((cell) => cell.label);
-    assert.deepEqual(labels, ["提案", "開發（前端）", "檢查", "PR 前審查", "PR 中檢查", "等待審批", "合併隊列"]);
+    assert.deepEqual(labels, ["提案", "開發（前端）", "檢查", "PR 前審查", "維運（PR 前）", "PR 中檢查", "等待審批", "合併隊列", "維運（部署）"]);
     assert.equal(currentCell(progress).label, "開發（前端）");
+  });
+
+  it("兩個維運格與等待審批一樣是選用格", () => {
+    // Arrange
+    const input = { changeId: "sdp-5", structure: "fullstack", handoff: stageOnly("pr-checking"), tasks: "- [x] 1.1 [BE] 建 API" };
+
+    // Act
+    const progress = buildProgress(input);
+
+    // Assert
+    const optional = progress.lane.filter((cell) => cell.optional).map((cell) => cell.label);
+    assert.deepEqual(optional, ["維運（PR 前）", "等待審批", "維運（部署）"]);
+    assert.equal(currentCell(progress).label, "PR 中檢查");
+  });
+
+  it("ops-post 的目前位置在最後一格「維運（部署）」", () => {
+    // Arrange
+    const input = { changeId: "sdp-6", structure: "single-side", side: "backend", handoff: stageOnly("ops-post") };
+
+    // Act
+    const progress = buildProgress(input);
+
+    // Assert
+    assert.equal(currentCell(progress).label, "維運（部署）");
+    assert.equal(progress.lane.at(-1).state, "current");
   });
 
   it("buildLane 只依結構產生格子，不含狀態", () => {
@@ -250,7 +277,27 @@ describe("任務完成度", () => {
     const count = countTasks(tasks);
 
     // Assert
-    assert.deepEqual(count, { done: 2, total: 4, backend: { done: 2, total: 2 }, frontend: { done: 0, total: 2 } });
+    assert.deepEqual(count, {
+      done: 2,
+      total: 4,
+      backend: { done: 2, total: 2 },
+      frontend: { done: 0, total: 2 },
+      ops: { done: 0, total: 0 },
+    });
+  });
+
+  it("維運任務另計", () => {
+    // Arrange
+    const tasks = ["- [x] 1.1 [BE] 建 API", "- [x] 3.1 [OPS:pre][service-ops] github：新增 secret", "- [ ] 3.2 [OPS:post][host-ops] production：部署"].join("\n");
+
+    // Act
+    const count = countTasks(tasks);
+
+    // Assert
+    assert.equal(count.done, 2);
+    assert.equal(count.total, 3);
+    assert.deepEqual(count.backend, { done: 1, total: 1 });
+    assert.deepEqual(count.ops, { done: 1, total: 2 });
   });
 
   it("空的 [] 讀作未完成", () => {
@@ -340,5 +387,71 @@ describe("階段對應負責角色", () => {
 
     // Assert
     assert.equal(result, null);
+  });
+});
+
+describe("維運階段的負責角色", () => {
+  const opsTasks = [
+    "## 3. 維運",
+    "- [x] 3.1 [OPS:pre][service-ops] github：新增 Actions secret",
+    "- [ ] 3.2 [OPS:post][service-ops] cloudflare：新增 DNS 記錄",
+    "- [ ] 3.3 [OPS:post][host-ops] production：推送 .env、部署並跑健康檢查",
+  ].join("\n");
+  const opsHandoff = (stage, next) =>
+    handoffWith([`- **階段**：${stage}`, "- **最後完成**：PR 前審查", `- **下一步**：${next}`, "- **暫停原因**：無", "- **更新**：x — 2026-12-03 00:00"]);
+
+  it("依下一步指到的 [OPS] 任務決定：3.1 為 service-ops", () => {
+    // Arrange
+    const input = { changeId: "sdp-9", structure: "fullstack", handoff: opsHandoff("ops-pre", "3.1"), tasks: opsTasks };
+
+    // Act
+    const progress = buildProgress(input);
+
+    // Assert
+    assert.equal(roleForStage(progress.stage), "service-ops");
+  });
+
+  it("下一步指到 host-ops 的任務時由 host-ops 負責", () => {
+    // Arrange
+    const input = { changeId: "sdp-10", structure: "fullstack", handoff: opsHandoff("ops-post", "3.3"), tasks: opsTasks };
+
+    // Act
+    const progress = buildProgress(input);
+
+    // Assert
+    assert.equal(roleForStage(progress.stage), "host-ops");
+  });
+
+  it("下一步不是維運任務時，取同時機第一個未勾選的 [OPS] 任務", () => {
+    // Arrange
+    const input = { changeId: "sdp-11", structure: "fullstack", handoff: opsHandoff("ops-post", "無"), tasks: opsTasks };
+
+    // Act
+    const progress = buildProgress(input);
+
+    // Assert
+    assert.equal(roleForStage(progress.stage), "service-ops");
+  });
+
+  it("找不到維運任務時，ops-pre 預設 service-ops、ops-post 預設 host-ops", () => {
+    // Arrange
+    const pre = { changeId: "sdp-12", structure: "fullstack", handoff: opsHandoff("ops-pre", "無") };
+    const post = { changeId: "sdp-13", structure: "fullstack", handoff: opsHandoff("ops-post", "無"), tasks: "- [x] 1.1 [BE] 建 API" };
+
+    // Act
+    const preRole = roleForStage(buildProgress(pre).stage);
+    const postRole = roleForStage(buildProgress(post).stage);
+
+    // Assert
+    assert.equal(preRole, "service-ops");
+    assert.equal(postRole, "host-ops");
+  });
+
+  it("只用 mapStage 時（沒有 tasks.md）也回傳預設角色，不回傳 null", () => {
+    // Act
+    const role = roleForStage(mapStage("ops-post"));
+
+    // Assert
+    assert.equal(role, "host-ops");
   });
 });
