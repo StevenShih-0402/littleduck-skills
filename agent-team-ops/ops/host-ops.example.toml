@@ -7,7 +7,7 @@
 
 enabled = false                    # 改成 true 才啟用
 project = "myapp"                  # 小寫英數與連字號；決定稽核紀錄目錄名稱
-approval_ttl_minutes = 30          # 核准的有效時間（核准流程於之後的版本提供）
+approval_ttl_minutes = 30          # 核准後幾分鐘內要執行；過期要重新核准（每個核准只能用一次）
 
 [hosts.production]
 enabled = true
@@ -39,8 +39,10 @@ ssh = "staging-app"
 app_dir = "/srv/myapp"
 
 [secrets]
-source = "dir"                       # 秘密值的來源：repo 外的目錄（之後的版本用於推送 .env）
+source = "dir"                       # 秘密值的來源：repo 外的目錄（目前只支援 dir）
 path = "~/.config/littleduck/secrets/myapp"
+# 每台主機一份完整的 .env：<path>/<主機名稱>.env，例：~/.config/littleduck/secrets/myapp/production.env
+# env-push 步驟會把它推到該主機的 env_file（權限 600）；建議 chmod 700 目錄、chmod 600 檔案
 
 [policy]                             # 只能把操作調得更嚴，不能調鬆
 extra_l2 = []                        # 額外列為 L2 的指令樣式，例：["docker compose restart *"]

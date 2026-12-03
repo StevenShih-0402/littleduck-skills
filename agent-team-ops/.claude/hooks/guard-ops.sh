@@ -10,6 +10,7 @@
 #   2. 第一個字必須是 ldops、.claude/skills/ops-gateway/bin/ldops（可加 ./）或其專案絕對路徑
 #   3. 子指令只放行 Agent 端：status、doctor、read、env check、secret check、audit、plan show、run
 #      （approve、plan save、put、env push 由主對話或網關內部處理，一律拒絕）
+#      plan show 與 run 必須帶 plan id（p-…）；run 之後只接受一組 --step <id>
 #   4. 角色未啟用（設定檔缺、壞、enabled = false，或網關不存在）時只放行 status（fail closed）
 # 啟用判定委派給網關的 `ldops status <角色> --check`，TOML 只由網關解析一次。
 set -euo pipefail
@@ -64,11 +65,27 @@ deny_approval() {
 }
 sub="${words[1]:-}"
 sub2="${words[2]:-}"
+plan_id_re='^p-[0-9a-z][0-9a-z-]*$'
+step_id_re='^[A-Za-z0-9_-]+$'
+require_plan_id() {
+    [[ "${1:-}" =~ $plan_id_re ]] || deny "需要 plan id（例：p-20261203-120000-ab12），由主對話交給你。"
+}
 case "$sub" in
-    status | doctor | read | audit | run) ;;
+    status | doctor | read | audit) ;;
+    run)
+        require_plan_id "$sub2"
+        rest=("${words[@]:3}")
+        if [[ ${#rest[@]} -ne 0 ]] && ! [[ ${#rest[@]} -eq 2 && "${rest[0]}" == --step && "${rest[1]}" =~ $step_id_re ]]; then
+            deny "ldops run 只接受：ldops run <plan-id> [--step <step-id>]。"
+        fi
+        ;;
     env) [[ "$sub2" == check ]] || deny_approval ;;
     secret) [[ "$sub2" == check ]] || deny "ldops secret 只放行 check。" ;;
-    plan) [[ "$sub2" == show ]] || deny_approval ;;
+    plan)
+        [[ "$sub2" == show ]] || deny_approval
+        require_plan_id "${words[3]:-}"
+        [[ ${#words[@]} -eq 4 ]] || deny "ldops plan show 只接受一個 plan id。"
+        ;;
     approve | put) deny_approval ;;
     *) deny "不支援的 ldops 子指令「${sub}」；可用：status、doctor、read、env check、secret check、audit、plan show、run。" ;;
 esac

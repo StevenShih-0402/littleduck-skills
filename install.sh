@@ -9,7 +9,7 @@
 #                           目標有未標記角色的舊 Agent 定義時整組不建立），
 #                           加上 install.deps 該列宣告的角色 skill 及其相依（每次覆寫更新）
 #   agent-team-single-side  多 Agent 流程骨架：一個 repo 只有一端、一個開發 Agent（同上）
-#   agent-team-ops          選用的維運 Agent 骨架（Gin、Bash 限制 hook、設定檔範例），加上網關與 host-ops skill；
+#   agent-team-ops          選用的維運 Agent 骨架（Gin、Bash 限制 hook、/ops 指令、settings 範例、設定檔範例），加上網關與 host-ops skill；
 #                           可單獨安裝或疊在上面兩種 kit 之上，未標記角色的舊 Agent 定義不影響它
 # 舊選項 agent-team（前後端分兩個 repo）已移除，選它會報錯並指引改用上面兩個。
 # 除 agent-team kit 外，目標專案沒有 CLAUDE.md 時會一併建立通用開發習慣的 CLAUDE.md（已存在則不覆寫）。
@@ -160,7 +160,7 @@ usage() {
   echo "  all                    = 除 agent-team kit 以外全部"
   echo "  agent-team-fullstack   = 多 Agent 流程骨架（一個 repo 有前後端；已存在的檔案不覆寫）＋角色 skill"
   echo "  agent-team-single-side = 多 Agent 流程骨架（一個 repo 只有一端、一個開發 Agent）＋角色 skill"
-  echo "  agent-team-ops         = 選用的維運 Agent（正式環境主機，本版本只讀）＋網關；需另建 ops/host-ops.toml 才啟用"
+  echo "  agent-team-ops         = 選用的維運 Agent（正式環境主機，經 /ops 核准後才變更）＋網關；需另建 ops/host-ops.toml 才啟用"
 }
 
 # --- 解析參數 ---
