@@ -234,6 +234,21 @@ def test_example_config_loads_once_enabled(project):
     assert "~/.ssh" in host.deny_paths
 
 
+def test_example_optional_fields_load_when_uncommented(project):
+    # Arrange：範例中註解掉的選填欄位，取消註解後要能被載入
+    text = EXAMPLE.read_text(encoding="utf-8").replace("enabled = false                    #", "enabled = true #", 1)
+    for name in ("compose_env", "containers", "extra_mask_names"):
+        text = text.replace(f"# {name} =", f"{name} =")
+    (project / "ops" / "host-ops.toml").write_text(text, encoding="utf-8")
+    # Act
+    config = load_role_config(project, "host-ops")
+    host = config.get_host("production")
+    # Assert
+    assert dict(host.compose_env) == {"APP_IMAGE": "image.txt"}
+    assert host.containers == ("myapp-api", "myapp-worker")
+    assert config.extra_mask_names == ("PAYMENT_HASH_IV",)
+
+
 def test_example_config_is_disabled_by_default(project):
     # Arrange
     (project / "ops" / "host-ops.toml").write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")

@@ -76,6 +76,11 @@ curl -fsSL https://raw.githubusercontent.com/StevenShih-0402/littleduck-skills/m
    - `project`
    - `hosts.<名稱>` 底下的 `ssh`、`app_dir`、`compose_file`、`env_file`、`env_template`、`health`、`read_paths`、`deny_paths`
 
+   視需要加上選填欄位（範例檔內有註解掉的寫法）：
+   - `compose_env`：compose 檔需要、但不在主機 `.env` 的變數，例：`image: ${APP_IMAGE:?}` 由 CD 帶入時，寫 `compose_env = { APP_IMAGE = "image.txt" }`（`app_dir` 內存放目前映像的檔案）。沒有這項，Gin 連 `docker compose ps`／`logs` 都會因變數未設定而失敗。
+   - `containers`：屬於這台主機的容器名稱。設定後 Gin 可以用 `docker logs --tail N <容器>` 看 log，`docker inspect` 也只限這些容器（同一台機器跑其他專案時建議設定）。
+   - `[policy] extra_mask_names`：內建規則沒遮到的敏感變數名稱，例：`["PAYMENT_HASH_IV"]`。
+
    最後把最上方的 `enabled` 改成 `true`。設定檔不含秘密，可以進版控。
 
 3. **準備秘密目錄**：`.env` 的值不進 repo。在 repo 外建目錄（路徑寫在設定檔 `[secrets] path`），每台主機放一份完整的 `.env`：
@@ -240,6 +245,18 @@ sequenceDiagram
 | `.claude/settings.json` | 合併第 4 節的 `ask`／`deny` 規則 |
 
 另外，要用 `.env` 推送就需要在設定檔加上 `[secrets]`，並建立秘密目錄（第 3 節）。改完跑一次 `ldops doctor`。
+
+### 升級網關：compose 變數、容器白名單、額外遮罩
+
+重跑 `install.sh agent-team-ops` 會更新 `ops-gateway` 與 `host-ops` 兩個 skill。新版多了三個**選填**設定，不加就維持舊行為：
+
+| 設定 | 什麼時候要加 |
+|------|-------------|
+| `hosts.<名稱>.compose_env` | compose 檔用 `${VAR:?}` 帶映像等變數、值不在主機 `.env`（例：由 CD 帶入）。加了之後 Gin 可以 `docker compose ps`／`logs`，也能以 L1 `docker compose up -d <服務>` 重建現行版本 |
+| `hosts.<名稱>.containers` | 想讓 Gin 用 `docker logs` 看單一容器，或同一台主機有其他專案、要限制 `docker inspect` 的範圍 |
+| `[policy] extra_mask_names` | 有敏感變數的名稱不含 `SECRET`／`TOKEN`／`PASS`／`KEY` 等字樣 |
+
+另外，指令輸出裡的 IP 現在會遮掉最後一段（計畫內容與稽核紀錄保留完整 IP）。改完跑一次 `ldops doctor` 確認設定有效。
 
 ### 從只有 Gin 的版本升級（加入 Replica）
 

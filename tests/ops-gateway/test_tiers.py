@@ -187,6 +187,7 @@ PLAYBOOK_HOST = HostConfig(
     ),
     deny_paths=("/srv/myapp/.env", "~/.ssh"),
     hetzner=HetznerConfig(server="myapp-prod", token_env="HCLOUD_TOKEN"),
+    containers=("myapp-api-1",),
 )
 PLACEHOLDERS = {"<服務>": "api", "<容器>": "myapp-api-1"}
 
