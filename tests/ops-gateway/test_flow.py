@@ -218,6 +218,29 @@ def test_plan_show_lists_tiers_and_approval_state(env, capsys):
     assert SECRET_VALUE not in out
 
 
+def test_plan_show_lists_action_list_rollback_step_by_step(env, capsys):
+    # Arrange
+    text = """
+    [[steps]]
+    id = "s1"
+    target = "production"
+    action = "put"
+    src = "deploy/docker-compose.prod.yml"
+    dest = "docker-compose.prod.yml"
+    diff = "api 改用 1.3.0"
+    verify = ["ls", "docker-compose.prod.yml"]
+    rollback = ["restore", ["docker", "compose", "up", "-d"]]
+    """
+    _, plan_id, _ = save(env, text, capsys)
+    # Act
+    code = main(["plan", "show", plan_id])
+    # Assert
+    out = capsys.readouterr().out
+    rollback = next(line for line in out.splitlines() if "rollback：" in line)
+    assert code == 0
+    assert rollback.index("還原上傳前的備份") < rollback.index("docker compose up -d")
+
+
 @pytest.mark.parametrize("plan_id", ["../../etc/passwd", "p-20991231-000000-dead"])
 def test_plan_show_rejects_bad_or_unknown_id(env, plan_id, capsys):
     # Act

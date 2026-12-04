@@ -1,10 +1,11 @@
 # .claude/skills/ops-gateway/lib/ldops_gateway/commands/plan.py
 # ldops plan save <計畫檔>：重新分級並做收件檢查，合格才存進狀態目錄並回傳 plan id；ldops plan show <plan-id>：列出每步的分級與核准狀態。
+import shlex
 from datetime import datetime
 from pathlib import Path
 
 from ..executor import describe
-from ..plans import Plan, PlanError, PlanValidator, is_plan_id, plan_role
+from ..plans import ROLLBACK_NONE, ROLLBACK_RESTORE, Plan, PlanError, PlanValidator, is_plan_id, plan_role
 from .base import Command, CommandError, bullets
 
 
@@ -93,14 +94,15 @@ class PlanShowCommand(Command):
 
 
 def _rollback_text(step) -> str:
-    rollback = step.rollback
-    if rollback is None:
+    """rollback 的顯示文字；動作清單逐項以「→」串接（restore 顯示為還原備份，argv 顯示為指令）。"""
+    if step.rollback is None:
         return "（無）"
-    if isinstance(rollback, list):
-        return " ".join(rollback)
-    if rollback == "none":
+    if step.rollback == ROLLBACK_NONE:
         return f"無法回滾：{step.raw.get('rollback_note', '')}"
-    return "還原上傳前的備份"
+    parts = [
+        "還原上傳前的備份" if action == ROLLBACK_RESTORE else shlex.join(action) for action in step.rollback_actions
+    ]
+    return " → ".join(parts)
 
 
 def _clock(epoch: float) -> str:
