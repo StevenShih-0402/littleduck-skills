@@ -444,3 +444,42 @@ def test_restore_in_sequence_only_for_file_steps(setup):
     message = problems(setup, text)
     # Assert
     assert "restore" in message
+
+
+# ---------- compose_env 與雜湊 ----------
+
+REBUILD = """
+[[steps]]
+id = "s1"
+target = "production"
+command = ["docker", "compose", "up", "-d", "api"]
+"""
+DENY_LINE = 'deny_paths = ["/srv/myapp/.env", "/etc/shadow", "~/.ssh"]\n'
+
+
+def validator_for(project, write_config, extra=""):
+    write_config(BASIC_HOST_OPS.replace(DENY_LINE, DENY_LINE + extra + "\n"))
+    return PlanValidator(load_role_config(project, "host-ops"), project)
+
+
+def rebuild_digest(validator):
+    built = validator.build("p-20261205-120000-ab12", plan(REBUILD))
+    return validator.digest(built, built.step("s1"))
+
+
+def test_digest_without_compose_env_matches_previous_version(project, write_config):
+    # Arrange：雜湊值以加入 compose_env 之前的版本計算，確保既有核准不因升級失效
+    validator = validator_for(project, write_config)
+    # Act
+    digest = rebuild_digest(validator)
+    # Assert
+    assert digest == "b94a0f5339961233cf1dfa29c93460680168a5b22759f0828f6e07c586a3dad8"
+
+
+def test_changed_compose_env_changes_digest(project, write_config):
+    # Arrange
+    before = rebuild_digest(validator_for(project, write_config, 'compose_env = { APP_IMAGE = "image.txt" }'))
+    # Act
+    after = rebuild_digest(validator_for(project, write_config, 'compose_env = { APP_IMAGE = "deploy/image.txt" }'))
+    # Assert
+    assert before != after

@@ -348,4 +348,9 @@ def describe(step: Step, validator: PlanValidator) -> str:
         return f"script {step.script} {shlex.join(step.raw.get('args', []))}".rstrip()
     if step.stdin_secret:
         return f"{shlex.join(step.command)}  ＜stdin：services.env 的 {step.stdin_secret}，不顯示值＞"
-    return shlex.join(step.command)
+    return with_note(shlex.join(step.command), validator.target(step).compose_env_note(step.command))
+
+
+def with_note(text: str, note: str) -> str:
+    """在指令文字後附上網關帶入變數的說明（沒有附註就原樣回傳）。"""
+    return f"{text}  ＜{note}＞" if note else text

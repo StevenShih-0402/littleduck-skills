@@ -7,6 +7,9 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from .hostpaths import is_denied_path, is_inside, resolve_path
+from .masking import is_sensitive_name
+
 ROLES = ("host-ops", "service-ops")
 # 支援的外部服務與各自的範圍欄位：repo（owner/name，GitLab 可多層群組）或 zone（網域）
 SERVICE_SCOPES = {"github": "repo", "gitlab": "repo", "cloudflare": "zone", "woodpecker": "repo"}
@@ -65,6 +68,8 @@ class HostConfig:
     read_paths: tuple[str, ...] = ()
     deny_paths: tuple[str, ...] = ()
     hetzner: HetznerConfig | None = None
+    # compose 指令執行時帶入的變數：(名稱, app_dir 內的檔案)，值在主機上從檔案讀出
+    compose_env: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -218,19 +223,46 @@ class _RoleConfigParser:
         app_dir = raw.get("app_dir")
         if not isinstance(app_dir, str) or not app_dir.startswith("/"):
             raise ConfigError(f"{key}.app_dir 必填，且必須是絕對路徑")
+        app_dir = app_dir.rstrip("/") or "/"
+        deny_paths = tuple(self._str_list(raw, "deny_paths", f"{key}.deny_paths"))
         return HostConfig(
             name=name,
             enabled=True,
             ssh=ssh,
-            app_dir=app_dir.rstrip("/") or "/",
+            app_dir=app_dir,
             compose_file=self._str(raw, "compose_file", f"{key}.compose_file"),
             env_file=self._str(raw, "env_file", f"{key}.env_file"),
             env_template=self._str(raw, "env_template", f"{key}.env_template"),
             health=tuple(self._str_list(raw, "health", f"{key}.health")),
             read_paths=tuple(self._str_list(raw, "read_paths", f"{key}.read_paths")),
-            deny_paths=tuple(self._str_list(raw, "deny_paths", f"{key}.deny_paths")),
+            deny_paths=deny_paths,
             hetzner=self._parse_hetzner(raw.get("hetzner"), f"{key}.hetzner"),
+            compose_env=self._parse_compose_env(raw.get("compose_env"), f"{key}.compose_env", app_dir, deny_paths),
         )
+
+    @staticmethod
+    def _parse_compose_env(raw, key: str, app_dir: str, deny_paths: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
+        """compose_env：名稱須為非秘密的環境變數名稱，檔案須在 app_dir 內、不在 deny_paths。"""
+        if raw is None:
+            return ()
+        if not isinstance(raw, dict):
+            raise ConfigError(f"{key} 必須是表格（變數名稱 = app_dir 內的檔案）")
+        entries = []
+        for name, path in raw.items():
+            entry = f"{key}.{name}"
+            if not _ENV_NAME_RE.match(name):
+                raise ConfigError(f"{entry}：名稱只能是大寫英數與底線")
+            if is_sensitive_name(name):
+                raise ConfigError(f"{entry}：名稱像秘密，compose_env 只能帶非秘密的值（秘密請放 env_file）")
+            if not isinstance(path, str) or not path:
+                raise ConfigError(f"{entry} 必須是 app_dir 內檔案的路徑字串")
+            resolved = resolve_path(app_dir, path)
+            if path.startswith("~") or not is_inside(resolved, app_dir) or resolved == app_dir:
+                raise ConfigError(f"{entry}：檔案必須在 app_dir（{app_dir}）內：{path}")
+            if is_denied_path(app_dir, deny_paths, resolved):
+                raise ConfigError(f"{entry}：檔案位於 deny_paths：{path}")
+            entries.append((name, path))
+        return tuple(entries)
 
     def _parse_hetzner(self, raw, key: str) -> HetznerConfig | None:
         if raw is None:

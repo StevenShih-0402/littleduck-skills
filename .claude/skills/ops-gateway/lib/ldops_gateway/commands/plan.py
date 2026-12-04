@@ -4,7 +4,7 @@ import shlex
 from datetime import datetime
 from pathlib import Path
 
-from ..executor import describe
+from ..executor import describe, with_note
 from ..plans import ROLLBACK_NONE, ROLLBACK_RESTORE, Plan, PlanError, PlanValidator, is_plan_id, plan_role
 from .base import Command, CommandError, bullets
 
@@ -75,8 +75,12 @@ class PlanShowCommand(Command):
             for name in ("why", "expect", "diff"):
                 if step.raw.get(name):
                     lines.append(f"    {name}：{step.raw[name]}")
-            lines.append(f"    verify：{' '.join(step.verify) if step.verify else '（無）'}")
-            lines.append(f"    rollback：{_rollback_text(step)}")
+            target = validator.target(step)
+            verify = (
+                with_note(shlex.join(step.verify), target.compose_env_note(step.verify)) if step.verify else "（無）"
+            )
+            lines.append(f"    verify：{verify}")
+            lines.append(f"    rollback：{_rollback_text(step, target)}")
             lines.append(f"    核准：{self._approval_text(approvals, plan, step, validator)}")
         self.print(self.ctx.masker.mask("\n".join(lines)))
         return 0
@@ -93,14 +97,17 @@ class PlanShowCommand(Command):
         return f"{state.value}（核准於 {_clock(approval.approved_at)}，到 {_clock(approval.expires_at)}）"
 
 
-def _rollback_text(step) -> str:
+def _rollback_text(step, target) -> str:
     """rollback 的顯示文字；動作清單逐項以「→」串接（restore 顯示為還原備份，argv 顯示為指令）。"""
     if step.rollback is None:
         return "（無）"
     if step.rollback == ROLLBACK_NONE:
         return f"無法回滾：{step.raw.get('rollback_note', '')}"
     parts = [
-        "還原上傳前的備份" if action == ROLLBACK_RESTORE else shlex.join(action) for action in step.rollback_actions
+        "還原上傳前的備份"
+        if action == ROLLBACK_RESTORE
+        else with_note(shlex.join(action), target.compose_env_note(action))
+        for action in step.rollback_actions
     ]
     return " → ".join(parts)
 

@@ -6,7 +6,14 @@ from dataclasses import dataclass
 
 MASK = "‹masked›"
 
-_SENSITIVE_NAME = r"[A-Za-z0-9_.-]*(?:secret|token|pass|key|dsn|database_url|credential)[A-Za-z0-9_.-]*"
+_SENSITIVE_WORDS = r"(?:secret|token|pass|key|dsn|database_url|credential)"
+_SENSITIVE_NAME = rf"[A-Za-z0-9_.-]*{_SENSITIVE_WORDS}[A-Za-z0-9_.-]*"
+_SENSITIVE_WORD_RE = re.compile(_SENSITIVE_WORDS, re.IGNORECASE)
+
+
+def is_sensitive_name(name: str) -> bool:
+    """變數名稱是否像秘密（與遮罩規則用同一組字樣）。"""
+    return bool(_SENSITIVE_WORD_RE.search(name))
 
 
 @dataclass(frozen=True)

@@ -291,3 +291,55 @@ def test_service_example_holds_no_secrets():
     assert ips == []
     assert "@" not in text
     assert not re.search(r"(ghp_|github_pat_|glpat-|sk_live_|BEGIN .*PRIVATE KEY)", text)
+
+
+# ---------- compose_env／containers／extra_mask_names ----------
+
+DENY_LINE = 'deny_paths = ["/srv/myapp/.env", "/etc/shadow", "~/.ssh"]\n'
+
+
+def with_production(extra: str) -> str:
+    """在 production 主機的表格內（hetzner 子表之前）加入設定行。"""
+    return BASIC_HOST_OPS.replace(DENY_LINE, DENY_LINE + extra + "\n")
+
+
+def test_compose_env_loads_names_and_files(project, write_config):
+    # Arrange
+    write_config(with_production('compose_env = { LITTLEDUCK_API_IMAGE = "image.txt", APP_TAG = "deploy/tag.txt" }'))
+    # Act
+    host = load_role_config(project, "host-ops").get_host("production")
+    # Assert
+    assert dict(host.compose_env) == {"LITTLEDUCK_API_IMAGE": "image.txt", "APP_TAG": "deploy/tag.txt"}
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ('{ DB_PASSWORD = "pw.txt" }', "compose_env.DB_PASSWORD"),
+        ('{ API_KEY_FILE = "k.txt" }', "compose_env.API_KEY_FILE"),
+        ('{ GH_TOKEN = "t.txt" }', "compose_env.GH_TOKEN"),
+        ('{ lower_case = "image.txt" }', "compose_env.lower_case"),
+        ('{ APP_IMAGE = "../other/image.txt" }', "compose_env.APP_IMAGE"),
+        ('{ APP_IMAGE = "~/image.txt" }', "compose_env.APP_IMAGE"),
+        ('{ APP_IMAGE = "/etc/image.txt" }', "compose_env.APP_IMAGE"),
+        ('{ APP_IMAGE = "." }', "compose_env.APP_IMAGE"),
+        ('{ APP_IMAGE = ".env" }', "compose_env.APP_IMAGE"),
+        ("{ APP_IMAGE = 3 }", "compose_env.APP_IMAGE"),
+        ('"image.txt"', "compose_env"),
+    ],
+)
+def test_invalid_compose_env_rejected(project, write_config, entry, message):
+    # Arrange
+    write_config(with_production(f"compose_env = {entry}"))
+    # Act / Assert
+    with pytest.raises(ConfigError, match=re.escape(f"hosts.production.{message}")):
+        load_role_config(project, "host-ops")
+
+
+def test_compose_env_absolute_path_inside_app_dir_accepted(project, write_config):
+    # Arrange
+    write_config(with_production('compose_env = { APP_IMAGE = "/srv/myapp/image.txt" }'))
+    # Act
+    host = load_role_config(project, "host-ops").get_host("production")
+    # Assert
+    assert dict(host.compose_env) == {"APP_IMAGE": "/srv/myapp/image.txt"}

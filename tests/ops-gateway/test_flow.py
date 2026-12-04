@@ -646,3 +646,148 @@ def test_failed_snapshot_stops_before_l2(env, monkeypatch, capsys):
 def test_run_usage_errors(env, argv):
     # Act / Assert
     assert main(argv) == 2
+
+
+# ---------- compose_env：compose 指令帶入主機檔案的變數 ----------
+
+DENY_LINE = 'deny_paths = ["/srv/myapp/.env", "/etc/shadow", "~/.ssh"]\n'
+COMPOSE_ENV_LINE = 'compose_env = { APP_IMAGE = "image.txt" }\n'
+
+REBUILD = """
+[[steps]]
+id = "s1"
+target = "production"
+tier = "L1"
+command = ["docker", "compose", "-f", "other.yml", "up", "-d", "api"]
+verify = ["df", "-h"]
+rollback = ["docker", "compose", "restart", "api"]
+"""
+
+
+def enable_compose_env(env, write_config, line=COMPOSE_ENV_LINE):
+    secrets = f'\n[secrets]\nsource = "dir"\npath = "{env["secrets"]}"\n'
+    write_config(BASIC_HOST_OPS.replace(DENY_LINE, DENY_LINE + line) + secrets)
+
+
+def test_compose_step_with_compose_env_runs_at_l1_with_variable_prefix(env, write_config, capsys):
+    # Arrange
+    enable_compose_env(env, write_config)
+    _, plan_id, captured = save(env, REBUILD, capsys)
+    approve_all(plan_id)
+    # Act
+    code = main(["run", plan_id])
+    # Assert
+    rebuild, verify = (c["remote"] for c in ssh_calls(env))
+    assert "s1  L1" in captured.out
+    assert code == 0
+    assert rebuild == (
+        "cd /srv/myapp && APP_IMAGE=$(cat -- image.txt) && export APP_IMAGE"
+        " && docker compose -f docker-compose.prod.yml up -d api"
+    )
+    assert verify == "cd /srv/myapp && df -h"
+
+
+def test_compose_env_names_file_in_audit_without_value(env, write_config, capsys):
+    # Arrange
+    enable_compose_env(env, write_config)
+    ssh_rules(env, ("docker compose", 0, "started ghcr.io/acme/api:9.9.9\n"))
+    _, plan_id, _ = save(env, REBUILD, capsys)
+    approve_all(plan_id)
+    # Act
+    main(["run", plan_id])
+    # Assert
+    executed = [r for r in map(json.loads, audit_text(env).splitlines()) if r.get("subcommand") == "run"]
+    step_argv = next(r["argv"] for r in executed if "compose" in r["argv"])
+    assert step_argv[:3] == ["APP_IMAGE=<image.txt>", "docker", "compose"]
+
+
+def test_env_prefixed_compose_command_is_l2_without_compose_file(env, write_config, capsys):
+    # Arrange
+    enable_compose_env(env, write_config)
+    text = """
+    [[steps]]
+    id = "s1"
+    target = "production"
+    command = ["env", "APP_IMAGE=x", "docker", "compose", "up", "-d", "api"]
+    diff = "x"
+    verify = ["df", "-h"]
+    rollback = "none"
+    rollback_note = "測試"
+    """
+    _, plan_id, captured = save(env, text, capsys)
+    approve_all_l2 = main(["approve", plan_id, "--step", "s1"])
+    # Act
+    main(["run", plan_id])
+    # Assert
+    remote = ssh_calls(env)[0]["remote"]
+    assert "s1  L2" in captured.out
+    assert approve_all_l2 == 0
+    assert remote == "cd /srv/myapp && env APP_IMAGE=x docker compose up -d api"
+
+
+def test_run_refuses_after_compose_env_changed(env, write_config, capsys):
+    # Arrange
+    enable_compose_env(env, write_config)
+    _, plan_id, _ = save(env, REBUILD, capsys)
+    approve_all(plan_id)
+    enable_compose_env(env, write_config, 'compose_env = { APP_IMAGE = "deploy/image.txt" }\n')
+    # Act
+    code = main(["run", plan_id])
+    # Assert
+    assert code != 0
+    assert ssh_calls(env) == []
+
+
+def test_plan_show_lists_compose_env_sources_without_values(env, write_config, capsys):
+    # Arrange
+    enable_compose_env(env, write_config)
+    _, plan_id, _ = save(env, REBUILD, capsys)
+    # Act
+    code = main(["plan", "show", plan_id])
+    # Assert
+    lines = capsys.readouterr().out.splitlines()
+    what = next(line for line in lines if "做什麼：" in line)
+    verify = next(line for line in lines if "verify：" in line)
+    rollback = next(line for line in lines if "rollback：" in line)
+    assert code == 0
+    assert "APP_IMAGE ← image.txt" in what
+    assert "APP_IMAGE" not in verify
+    assert "APP_IMAGE ← image.txt" in rollback
+
+
+def test_config_update_with_compose_env_runs_end_to_end(env, write_config, capsys):
+    # Arrange：SDP-226 的重現情境——推 .env 後以 L1 重建 api，再跑健康檢查
+    enable_compose_env(env, write_config)
+    text = f"""
+    [[steps]]
+    id = "s1"
+    target = "production"
+    tier = "L2"
+    action = "env-push"
+    diff = "新增 EXPORT_BUCKET（只列名稱）"
+    verify = ["docker", "compose", "ps"]
+    rollback = ["restore", ["docker", "compose", "up", "-d", "api"]]
+
+    [[steps]]
+    id = "s2"
+    target = "production"
+    tier = "L1"
+    command = ["docker", "compose", "up", "-d", "api"]
+    verify = {HEALTH}
+    """
+    _, plan_id, captured = save(env, text, capsys)
+    show = main(["plan", "show", plan_id])
+    shown = capsys.readouterr().out
+    approve_all(plan_id, "s1")
+    # Act
+    code = main(["run", plan_id])
+    # Assert
+    remotes = [c["remote"] for c in ssh_calls(env)]
+    prefix = "APP_IMAGE=$(cat -- image.txt) && export APP_IMAGE && docker compose -f docker-compose.prod.yml"
+    assert "s1  L2" in captured.out and "s2  L1" in captured.out
+    assert show == 0
+    assert "APP_IMAGE ← image.txt" in shown
+    assert code == 0
+    assert any(f"{prefix} ps" in r for r in remotes)
+    assert any(f"{prefix} up -d api" in r for r in remotes)
+    assert remotes[-1] == "cd /srv/myapp && curl -fsS http://127.0.0.1:8000/health"

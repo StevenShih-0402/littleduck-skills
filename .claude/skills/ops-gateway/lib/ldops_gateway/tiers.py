@@ -1,13 +1,13 @@
 # .claude/skills/ops-gateway/lib/ldops_gateway/tiers.py
 # 指令分級（主機規則在此，服務規則見 services.py）：依 argv（不是字串）比對內建規則，分為 L0／L1／L2／禁止；比對不到一律 L2，extra_l2 只能調嚴。
 import fnmatch
-import posixpath
 import re
 import shlex
 from dataclasses import dataclass
 from enum import IntEnum
 
 from .config import HostConfig
+from .hostpaths import is_denied, is_inside, resolve_host_path
 
 
 class Tier(IntEnum):
@@ -167,7 +167,7 @@ class TierClassifier:
 
     def _mkdir(self, argv: list[str]) -> Classification:
         paths = _non_options(argv[1:])
-        if paths and all(_inside(self._resolve(p), self._host.app_dir) for p in paths):
+        if paths and all(is_inside(self._resolve(p), self._host.app_dir) for p in paths):
             return Classification(Tier.L1, "mkdir 只在 app_dir 內建立目錄")
         return Classification(Tier.L2, "mkdir 超出 app_dir")
 
@@ -191,11 +191,11 @@ class TierClassifier:
         resolved = self._resolve(path)
         if is_denied(self._host, resolved):
             return False
-        return any(_inside(resolved, self._resolve(r)) for r in self._host.read_paths)
+        return any(is_inside(resolved, self._resolve(r)) for r in self._host.read_paths)
 
     def _is_app_dir_or_parent(self, path: str) -> bool:
         resolved = self._resolve(path)
-        return _inside(self._host.app_dir, resolved)
+        return is_inside(self._host.app_dir, resolved)
 
     def _matches_extra_l2(self, argv: list[str]) -> bool:
         return matches_extra_l2(self._extra_l2, argv)
@@ -227,23 +227,6 @@ def unmatched(argv: list[str]) -> Classification:
 
 def option_value(args: list[str], names: tuple[str, ...]) -> str | None:
     return _option_value(args, names)
-
-
-def resolve_host_path(host: HostConfig, path: str) -> str:
-    """主機上的路徑正規化：相對路徑以 app_dir 為基準；~ 開頭的維持原樣（依遠端帳號解讀）。"""
-    if path.startswith("~"):
-        return posixpath.normpath(path)
-    return posixpath.normpath(posixpath.join(host.app_dir, path))
-
-
-def is_inside(path: str, base: str) -> bool:
-    """path 是否等於 base 或位於其下（兩者都應已正規化）。"""
-    return _inside(path, base)
-
-
-def is_denied(host: HostConfig, resolved: str) -> bool:
-    """已正規化的路徑是否落在主機的 deny_paths 內。"""
-    return any(_inside(resolved, resolve_host_path(host, d)) for d in host.deny_paths)
 
 
 def is_compose(argv: list[str]) -> bool:
@@ -307,11 +290,6 @@ def _non_options(args: list[str], value_options: tuple[str, ...] = ()) -> list[s
             continue
         out.append(token)
     return out
-
-
-def _inside(path: str, base: str) -> bool:
-    base = base.rstrip("/") or "/"
-    return path == base or path.startswith(base if base == "/" else base + "/")
 
 
 def _pipes_download_into_shell(argv: list[str]) -> bool:
