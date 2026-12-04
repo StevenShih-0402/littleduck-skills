@@ -149,6 +149,68 @@ def test_read_runs_l0_with_compose_file_and_masks_output(env, write_config, caps
     assert records[0]["target"] == "production"
 
 
+DENY_LINE = 'deny_paths = ["/srv/myapp/.env", "/etc/shadow", "~/.ssh"]\n'
+
+
+def host_ops_with(extra):
+    """在 production 主機的表格內（hetzner 子表之前）加入設定行。"""
+    return BASIC_HOST_OPS.replace(DENY_LINE, DENY_LINE + extra + "\n")
+
+
+def test_read_compose_brings_compose_env_variables(env, write_config, capsys):
+    # Arrange
+    write_config(host_ops_with('compose_env = { APP_IMAGE = "image.txt" }'))
+    ssh_args = fake_program(env, "ssh", "api | started\n")
+    # Act
+    code = main(["read", "production", "--", "docker", "compose", "logs", "--tail", "50", "api"])
+    # Assert
+    remote = ssh_args.read_text().splitlines()[-1]
+    assert code == 0
+    assert remote == (
+        "cd /srv/myapp && APP_IMAGE=$(cat -- image.txt) && export APP_IMAGE"
+        " && docker compose -f docker-compose.prod.yml logs --tail 50 api"
+    )
+    assert audit_records(env)[0]["argv"][0] == "APP_IMAGE=<image.txt>"
+
+
+def test_read_non_compose_command_has_no_variable_prefix(env, write_config, capsys):
+    # Arrange
+    write_config(host_ops_with('compose_env = { APP_IMAGE = "image.txt" }'))
+    ssh_args = fake_program(env, "ssh", "ok\n")
+    # Act
+    main(["read", "production", "--", "df", "-h"])
+    # Assert
+    assert ssh_args.read_text().splitlines()[-1] == "cd /srv/myapp && df -h"
+
+
+def test_read_reports_failure_when_variable_file_is_missing(env, write_config, capsys):
+    # Arrange：遠端 cat 讀不到檔案，整串中止
+    write_config(host_ops_with('compose_env = { APP_IMAGE = "image.txt" }'))
+    fake_program(env, "ssh", "cat: image.txt: No such file or directory\n", exit_code=1)
+    # Act
+    code = main(["read", "production", "--", "docker", "compose", "ps"])
+    # Assert
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "image.txt" in out
+
+
+def test_read_masks_extra_names_and_ip_in_output_and_audit(env, write_config, capsys):
+    # Arrange
+    write_config(BASIC_HOST_OPS + '\n[policy]\nextra_mask_names = ["ECPAY_HASH_IV"]\n')
+    fake_program(env, "ssh", "ECPAY_HASH_IV=iv-value-123\nGET / from 203.0.113.45\n")
+    # Act
+    code = main(["read", "production", "--", "docker", "compose", "logs", "--tail", "5", "ECPAY_HASH_IV=iv-value-123"])
+    # Assert
+    out = capsys.readouterr().out
+    audit = (env["state"] / "audit.jsonl").read_text(encoding="utf-8")
+    assert code == 0
+    assert "iv-value-123" not in out
+    assert "iv-value-123" not in audit
+    assert "203.0.113.‹masked›" in out
+    assert "203.0.113.45" not in out
+
+
 def test_read_refuses_l1_without_connecting(env, write_config, capsys):
     # Arrange
     write_config(BASIC_HOST_OPS)

@@ -1,5 +1,6 @@
 # tests/ops-gateway/test_tiers.py
 # 指令分級的表驅動測試：L0／L1／L2／禁止、比對不到一律 L2、extra_l2 只能調嚴、讀檔路徑規則。
+import dataclasses
 import shlex
 
 import pytest
@@ -186,6 +187,7 @@ PLAYBOOK_HOST = HostConfig(
     ),
     deny_paths=("/srv/myapp/.env", "~/.ssh"),
     hetzner=HetznerConfig(server="myapp-prod", token_env="HCLOUD_TOKEN"),
+    containers=("myapp-api-1",),
 )
 PLACEHOLDERS = {"<服務>": "api", "<容器>": "myapp-api-1"}
 
@@ -214,3 +216,66 @@ def test_every_playbook_command_is_l0(command):
     result = classify(command, host=PLAYBOOK_HOST)
     # Assert
     assert result.tier == Tier.L0, result.reason
+
+
+# ---------- containers：docker logs／inspect 的容器範圍 ----------
+
+SCOPED = dataclasses.replace(HOST, containers=("littleduck-api-staging", "littleduck-db"))
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("docker logs --tail 100 littleduck-api-staging", Tier.L0),
+        ("docker logs -n 50 -t --since 30m littleduck-db", Tier.L0),
+        ("docker logs --tail=20 --until 2026-12-05T10:00:00 littleduck-api-staging", Tier.L0),
+        ("docker logs --tail 100 mygo-api", Tier.L2),
+        ("docker logs littleduck-api-staging", Tier.L2),
+        ("docker logs --tail all littleduck-api-staging", Tier.L2),
+        ("docker logs -f --tail 10 littleduck-api-staging", Tier.L2),
+        ("docker logs --follow --tail 10 littleduck-api-staging", Tier.L2),
+        ("docker logs --tail 10 littleduck-api-staging littleduck-db", Tier.L2),
+        ("docker logs --details --tail 10 littleduck-api-staging", Tier.L2),
+        ("docker inspect --format {{.State.Status}} littleduck-api-staging", Tier.L0),
+        ("docker inspect --format {{.State.Status}} littleduck-api-staging littleduck-db", Tier.L0),
+        ("docker inspect --type container -f {{.State.Status}} littleduck-db", Tier.L0),
+        ("docker inspect --format {{.State.Status}} mygo-api", Tier.L2),
+        ("docker inspect --format {{.State.Status}} littleduck-db mygo-api", Tier.L2),
+        ("docker inspect --format '{{.Config.Env}}' littleduck-db", Tier.L2),
+    ],
+)
+def test_container_commands_are_limited_to_the_host_container_list(command, expected):
+    # Act
+    result = classify(command, host=SCOPED)
+    # Assert
+    assert result.tier is expected
+
+
+def test_unlisted_container_reason_names_the_container_list():
+    # Act
+    result = classify("docker logs --tail 100 mygo-api", host=SCOPED)
+    # Assert
+    assert "containers" in result.reason
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("docker inspect --format {{.State.Status}} any-container", Tier.L0),
+        ("docker logs --tail 10 any-container", Tier.L2),
+    ],
+)
+def test_without_container_list_keeps_previous_rules(command, expected):
+    # Act
+    result = classify(command)
+    # Assert
+    assert result.tier is expected
+
+
+def test_configured_health_command_stays_l0_with_container_list():
+    # Arrange：health 是設定檔明列的指令，不受 containers 白名單影響
+    host = dataclasses.replace(SCOPED, health=("docker inspect --format {{.State.Health.Status}} other-app",))
+    # Act
+    result = classify("docker inspect --format {{.State.Health.Status}} other-app", host=host)
+    # Assert
+    assert result.tier is Tier.L0

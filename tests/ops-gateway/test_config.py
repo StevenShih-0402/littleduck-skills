@@ -234,6 +234,21 @@ def test_example_config_loads_once_enabled(project):
     assert "~/.ssh" in host.deny_paths
 
 
+def test_example_optional_fields_load_when_uncommented(project):
+    # Arrange：範例中註解掉的選填欄位，取消註解後要能被載入
+    text = EXAMPLE.read_text(encoding="utf-8").replace("enabled = false                    #", "enabled = true #", 1)
+    for name in ("compose_env", "containers", "extra_mask_names"):
+        text = text.replace(f"# {name} =", f"{name} =")
+    (project / "ops" / "host-ops.toml").write_text(text, encoding="utf-8")
+    # Act
+    config = load_role_config(project, "host-ops")
+    host = config.get_host("production")
+    # Assert
+    assert dict(host.compose_env) == {"APP_IMAGE": "image.txt"}
+    assert host.containers == ("myapp-api", "myapp-worker")
+    assert config.extra_mask_names == ("PAYMENT_HASH_IV",)
+
+
 def test_example_config_is_disabled_by_default(project):
     # Arrange
     (project / "ops" / "host-ops.toml").write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
@@ -291,3 +306,92 @@ def test_service_example_holds_no_secrets():
     assert ips == []
     assert "@" not in text
     assert not re.search(r"(ghp_|github_pat_|glpat-|sk_live_|BEGIN .*PRIVATE KEY)", text)
+
+
+# ---------- compose_env／containers／extra_mask_names ----------
+
+DENY_LINE = 'deny_paths = ["/srv/myapp/.env", "/etc/shadow", "~/.ssh"]\n'
+
+
+def with_production(extra: str) -> str:
+    """在 production 主機的表格內（hetzner 子表之前）加入設定行。"""
+    return BASIC_HOST_OPS.replace(DENY_LINE, DENY_LINE + extra + "\n")
+
+
+def test_compose_env_loads_names_and_files(project, write_config):
+    # Arrange
+    write_config(with_production('compose_env = { LITTLEDUCK_API_IMAGE = "image.txt", APP_TAG = "deploy/tag.txt" }'))
+    # Act
+    host = load_role_config(project, "host-ops").get_host("production")
+    # Assert
+    assert dict(host.compose_env) == {"LITTLEDUCK_API_IMAGE": "image.txt", "APP_TAG": "deploy/tag.txt"}
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ('{ DB_PASSWORD = "pw.txt" }', "compose_env.DB_PASSWORD"),
+        ('{ API_KEY_FILE = "k.txt" }', "compose_env.API_KEY_FILE"),
+        ('{ GH_TOKEN = "t.txt" }', "compose_env.GH_TOKEN"),
+        ('{ lower_case = "image.txt" }', "compose_env.lower_case"),
+        ('{ APP_IMAGE = "../other/image.txt" }', "compose_env.APP_IMAGE"),
+        ('{ APP_IMAGE = "~/image.txt" }', "compose_env.APP_IMAGE"),
+        ('{ APP_IMAGE = "/etc/image.txt" }', "compose_env.APP_IMAGE"),
+        ('{ APP_IMAGE = "." }', "compose_env.APP_IMAGE"),
+        ('{ APP_IMAGE = ".env" }', "compose_env.APP_IMAGE"),
+        ("{ APP_IMAGE = 3 }", "compose_env.APP_IMAGE"),
+        ('"image.txt"', "compose_env"),
+    ],
+)
+def test_invalid_compose_env_rejected(project, write_config, entry, message):
+    # Arrange
+    write_config(with_production(f"compose_env = {entry}"))
+    # Act / Assert
+    with pytest.raises(ConfigError, match=re.escape(f"hosts.production.{message}")):
+        load_role_config(project, "host-ops")
+
+
+def test_compose_env_absolute_path_inside_app_dir_accepted(project, write_config):
+    # Arrange
+    write_config(with_production('compose_env = { APP_IMAGE = "/srv/myapp/image.txt" }'))
+    # Act
+    host = load_role_config(project, "host-ops").get_host("production")
+    # Assert
+    assert dict(host.compose_env) == {"APP_IMAGE": "/srv/myapp/image.txt"}
+
+
+def test_containers_list_loads(project, write_config):
+    # Arrange
+    write_config(with_production('containers = ["littleduck-api-staging", "app_worker.1"]'))
+    # Act
+    host = load_role_config(project, "host-ops").get_host("production")
+    # Assert
+    assert host.containers == ("littleduck-api-staging", "app_worker.1")
+
+
+@pytest.mark.parametrize("value", ['["has space"]', '["-f"]', "[3]", '"api"', '[""]'])
+def test_invalid_containers_rejected(project, write_config, value):
+    # Arrange
+    write_config(with_production(f"containers = {value}"))
+    # Act / Assert
+    with pytest.raises(ConfigError, match=re.escape("hosts.production.containers")):
+        load_role_config(project, "host-ops")
+
+
+@pytest.mark.parametrize(("role", "body"), [("host-ops", BASIC_HOST_OPS), ("service-ops", SERVICES)])
+def test_extra_mask_names_load_for_both_roles(project, write_config, role, body):
+    # Arrange
+    write_config(body + '\n[policy]\nextra_mask_names = ["ECPAY_HASH_IV", "ECPAY_MERCHANT_ID"]\n', role=role)
+    # Act
+    config = load_role_config(project, role)
+    # Assert
+    assert config.extra_mask_names == ("ECPAY_HASH_IV", "ECPAY_MERCHANT_ID")
+
+
+@pytest.mark.parametrize("value", ['["a b"]', '"ECPAY_HASH_IV"', "[1]", '["1ABC"]', '[""]'])
+def test_invalid_extra_mask_names_rejected(project, write_config, value):
+    # Arrange
+    write_config(BASIC_HOST_OPS + f"\n[policy]\nextra_mask_names = {value}\n")
+    # Act / Assert
+    with pytest.raises(ConfigError, match=re.escape("policy.extra_mask_names")):
+        load_role_config(project, "host-ops")

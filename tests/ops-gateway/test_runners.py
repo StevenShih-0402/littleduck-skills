@@ -122,3 +122,57 @@ def test_runner_without_stdin_data_gets_empty_stdin(tmp_path):
     # Assert：stdin 為空，cat 立即結束
     assert result.exit_code == 0
     assert result.output == "done\n"
+
+
+def test_ssh_runner_exports_variables_read_from_host_files(tmp_path, monkeypatch):
+    # Arrange
+    args_file = fake_ssh(tmp_path, monkeypatch)
+    runner = SshRunner("prod-app", "/srv/myapp", env_files=(("APP_IMAGE", "image.txt"), ("APP_TAG", "deploy/tag.txt")))
+    # Act
+    runner.run(["docker", "compose", "up", "-d", "api"])
+    # Assert
+    remote = args_file.read_text().splitlines()[-1]
+    assert remote == (
+        "cd /srv/myapp && APP_IMAGE=$(cat -- image.txt) && export APP_IMAGE"
+        " && APP_TAG=$(cat -- deploy/tag.txt) && export APP_TAG && docker compose up -d api"
+    )
+
+
+def test_ssh_runner_quotes_variable_file_paths(tmp_path, monkeypatch):
+    # Arrange
+    args_file = fake_ssh(tmp_path, monkeypatch)
+    runner = SshRunner("prod-app", "/srv/myapp", env_files=(("APP_IMAGE", "my image;reboot.txt"),))
+    # Act
+    runner.run(["docker", "compose", "ps"])
+    # Assert：路徑在遠端 shell 是單一參數
+    remote = args_file.read_text().splitlines()[-1]
+    assert "APP_IMAGE=$(cat -- 'my image;reboot.txt')" in remote
+
+
+def test_ssh_runner_variable_prefix_stops_when_file_is_missing(tmp_path):
+    # Arrange：以本機 sh 執行 SshRunner 組出的遠端字串，驗證檔案不存在時後面的指令不會執行
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    marker = tmp_path / "ran"
+    runner = SshRunner("prod-app", str(app_dir), env_files=(("APP_IMAGE", "image.txt"),))
+    remote = runner.build(["touch", str(marker)])[-1]
+    # Act
+    result = LocalRunner().run(["sh", "-c", remote])
+    # Assert
+    assert result.exit_code != 0
+    assert "image.txt" in result.output
+    assert not marker.exists()
+
+
+def test_ssh_runner_variable_prefix_exports_file_content(tmp_path):
+    # Arrange
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    (app_dir / "image.txt").write_text("ghcr.io/acme/api:1.2.3\n")
+    runner = SshRunner("prod-app", str(app_dir), env_files=(("APP_IMAGE", "image.txt"),))
+    remote = runner.build(["sh", "-c", 'printf "%s" "$APP_IMAGE"'])[-1]
+    # Act
+    result = LocalRunner().run(["sh", "-c", remote])
+    # Assert
+    assert result.exit_code == 0
+    assert result.output == "ghcr.io/acme/api:1.2.3"

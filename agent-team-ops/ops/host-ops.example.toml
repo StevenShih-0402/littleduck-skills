@@ -27,6 +27,11 @@ read_paths = [
   "/etc/apt/apt.conf.d/20auto-upgrades",
 ]
 deny_paths = ["/srv/myapp/.env", "/etc/shadow", "~/.ssh"]   # 優先於 read_paths
+# 選填：compose 檔需要、但不在主機 .env 的變數（例：image: ${APP_IMAGE:?}，由 CD 帶入）
+# 鍵是變數名稱，值是 app_dir 內的檔案，檔案內容就是變數值；網關執行 docker compose 時在主機上讀檔帶入
+# compose_env = { APP_IMAGE = "image.txt" }
+# 選填：屬於這台主機的容器；設定後 docker logs --tail N <容器> 為 L0，docker inspect 只限這些容器
+# containers = ["myapp-api", "myapp-worker"]
 
 [hosts.production.hetzner]           # 選填：Hetzner Cloud API
 server = "myapp-prod"
@@ -46,3 +51,4 @@ path = "~/.config/littleduck/secrets/myapp"
 
 [policy]                             # 只能把操作調得更嚴，不能調鬆
 extra_l2 = []                        # 額外列為 L2 的指令樣式，例：["docker compose restart *"]
+# extra_mask_names = ["PAYMENT_HASH_IV"]   # 額外要遮罩值的變數名稱（內建規則已遮 SECRET／TOKEN／PASS／KEY 等）
