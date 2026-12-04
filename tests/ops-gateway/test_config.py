@@ -343,3 +343,21 @@ def test_compose_env_absolute_path_inside_app_dir_accepted(project, write_config
     host = load_role_config(project, "host-ops").get_host("production")
     # Assert
     assert dict(host.compose_env) == {"APP_IMAGE": "/srv/myapp/image.txt"}
+
+
+def test_containers_list_loads(project, write_config):
+    # Arrange
+    write_config(with_production('containers = ["littleduck-api-staging", "app_worker.1"]'))
+    # Act
+    host = load_role_config(project, "host-ops").get_host("production")
+    # Assert
+    assert host.containers == ("littleduck-api-staging", "app_worker.1")
+
+
+@pytest.mark.parametrize("value", ['["has space"]', '["-f"]', "[3]", '"api"', '[""]'])
+def test_invalid_containers_rejected(project, write_config, value):
+    # Arrange
+    write_config(with_production(f"containers = {value}"))
+    # Act / Assert
+    with pytest.raises(ConfigError, match=re.escape("hosts.production.containers")):
+        load_role_config(project, "host-ops")

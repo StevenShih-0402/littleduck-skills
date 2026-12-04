@@ -117,10 +117,38 @@ class TierClassifier:
             return Classification(Tier.L0, "docker stats --no-stream 只讀取一次")
         if args[:1] == ["inspect"]:
             fmt = _option_value(args, ("--format", "-f"))
-            if fmt and _SAFE_FORMAT_RE.match(fmt) and not any(w in fmt.lower() for w in _UNSAFE_FORMAT_WORDS):
-                return Classification(Tier.L0, "docker inspect 只取指定欄位")
-            return Classification(Tier.L2, "docker inspect 需以 --format 指定不含環境變數的欄位")
+            if not (fmt and _SAFE_FORMAT_RE.match(fmt) and not any(w in fmt.lower() for w in _UNSAFE_FORMAT_WORDS)):
+                return Classification(Tier.L2, "docker inspect 需以 --format 指定不含環境變數的欄位")
+            outside = self._outside_containers(_inspect_targets(args[1:]))
+            if outside:
+                return Classification(Tier.L2, f"{outside} 不在主機設定的 containers 內")
+            return Classification(Tier.L0, "docker inspect 只取指定欄位")
+        if args[:1] == ["logs"]:
+            return self._docker_logs(args[1:])
         return _unmatched(argv)
+
+    def _docker_logs(self, args: list[str]) -> Classification:
+        """docker logs 只有在設定 containers 時才可能是 L0：限定行數、不 follow、單一白名單內容器。"""
+        if not self._host.containers:
+            return Classification(Tier.L2, "主機沒有設定 containers，docker logs 一律 L2（請改用 docker compose logs）")
+        parsed = _parse_logs_args(args)
+        if parsed is None:
+            return Classification(Tier.L2, "docker logs 只接受 --tail N、--since、--until、-t，且不可 --follow")
+        tail, names = parsed
+        if tail is None or not tail.isdigit():
+            return Classification(Tier.L2, "docker logs 必須以 --tail N 限制行數")
+        if len(names) != 1:
+            return Classification(Tier.L2, "docker logs 一次只能讀一個容器")
+        outside = self._outside_containers(names)
+        if outside:
+            return Classification(Tier.L2, f"{outside} 不在主機設定的 containers 內")
+        return Classification(Tier.L0, "docker logs 已限制行數且容器屬於此主機")
+
+    def _outside_containers(self, names: list[str]) -> str:
+        """設定了 containers 時，回傳第一個不在白名單的名稱；未設定或全在白名單時回傳空字串。"""
+        if not self._host.containers:
+            return ""
+        return next((n for n in names if n not in self._host.containers), "")
 
     def _compose(self, argv: list[str]) -> Classification:
         sub = _compose_sub(argv)
@@ -262,6 +290,47 @@ def with_compose_file(argv: list[str], compose_file: str) -> list[str]:
 
 def _compose_sub(argv: list[str]) -> str:
     return next((a for a in argv[2:] if not a.startswith("-")), "")
+
+
+_LOGS_VALUE_OPTIONS = ("--tail", "-n", "--since", "--until")
+_LOGS_FLAGS = {"-t", "--timestamps"}
+
+
+def _parse_logs_args(args: list[str]) -> tuple[str | None, list[str]] | None:
+    """解析 docker logs 的參數為 (tail, 容器名稱)；出現未允許的選項（含 -f）時回傳 None。"""
+    tail, names, i = None, [], 0
+    while i < len(args):
+        token = args[i]
+        name, eq, inline = token.partition("=")
+        if token in _LOGS_VALUE_OPTIONS and i + 1 < len(args):
+            value, i = args[i + 1], i + 2
+        elif eq and name in _LOGS_VALUE_OPTIONS and name.startswith("--"):
+            value, i = inline, i + 1
+        elif token in _LOGS_FLAGS:
+            i += 1
+            continue
+        elif token.startswith("-"):
+            return None
+        else:
+            names.append(token)
+            i += 1
+            continue
+        if (name if eq else token) in ("--tail", "-n"):
+            tail = value
+    return tail, names
+
+
+def _inspect_targets(args: list[str]) -> list[str]:
+    """docker inspect 指定的物件名稱（略過 --format／-f、--type 的值與其他選項）。"""
+    names, skip = [], False
+    for token in args:
+        if skip:
+            skip = False
+        elif token in {"--format", "-f", "--type"}:
+            skip = True
+        elif not token.startswith("-"):
+            names.append(token)
+    return names
 
 
 def _option_value(args: list[str], names: tuple[str, ...]) -> str | None:

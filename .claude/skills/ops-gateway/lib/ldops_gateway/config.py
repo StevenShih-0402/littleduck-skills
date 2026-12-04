@@ -20,6 +20,7 @@ _PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 # ssh 只接受 ~/.ssh/config 的 Host 別名：不含 @、/、空白，不以 - 開頭（避免被當成 ssh 選項）
 _SSH_ALIAS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _ENV_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+_CONTAINER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+$")
 _ZONE_RE = re.compile(r"^(?=.{1,253}$)([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$")
 
@@ -70,6 +71,8 @@ class HostConfig:
     hetzner: HetznerConfig | None = None
     # compose 指令執行時帶入的變數：(名稱, app_dir 內的檔案)，值在主機上從檔案讀出
     compose_env: tuple[tuple[str, str], ...] = ()
+    # 屬於這台主機（這個部署目錄）的容器；設定後 docker logs／inspect 只限這些容器
+    containers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -238,7 +241,15 @@ class _RoleConfigParser:
             deny_paths=deny_paths,
             hetzner=self._parse_hetzner(raw.get("hetzner"), f"{key}.hetzner"),
             compose_env=self._parse_compose_env(raw.get("compose_env"), f"{key}.compose_env", app_dir, deny_paths),
+            containers=self._parse_containers(raw, f"{key}.containers"),
         )
+
+    def _parse_containers(self, raw: dict, key: str) -> tuple[str, ...]:
+        names = self._str_list(raw, "containers", key)
+        bad = [n for n in names if not _CONTAINER_RE.match(n)]
+        if bad:
+            raise ConfigError(f"{key} 只能是容器名稱（英數開頭，可含 _ . -）：{bad[0]!r}")
+        return tuple(names)
 
     @staticmethod
     def _parse_compose_env(raw, key: str, app_dir: str, deny_paths: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
