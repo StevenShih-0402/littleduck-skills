@@ -37,7 +37,7 @@ class ReadCommand(Command):
         else:
             # 與計畫執行共用 HostTarget：補 compose -f、帶入 compose_env
             result, executed = host_target.run(argv)
-        self.ctx.stdout.write(self.ctx.masker.mask(result.output))
+        self.ctx.stdout.write(self.ctx.masker.mask_output(result.output))
         self.ctx.audit(
             config,
             subcommand=SUBCOMMAND,
@@ -64,7 +64,7 @@ class ReadCommand(Command):
         if unavailable:
             self._refuse(config, name, argv, Tier.L0.label, unavailable, tiered=False)
         result, executed = target.run(argv)
-        self.ctx.stdout.write(self.ctx.masker.mask(result.output))
+        self.ctx.stdout.write(self.ctx.masker.mask_output(result.output))
         self.ctx.audit(
             config,
             subcommand=SUBCOMMAND,

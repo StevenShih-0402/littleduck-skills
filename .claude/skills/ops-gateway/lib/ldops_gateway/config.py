@@ -20,6 +20,7 @@ _PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 # ssh 只接受 ~/.ssh/config 的 Host 別名：不含 @、/、空白，不以 - 開頭（避免被當成 ssh 選項）
 _SSH_ALIAS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _ENV_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+_MASK_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _CONTAINER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+$")
 _ZONE_RE = re.compile(r"^(?=.{1,253}$)([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$")
@@ -99,6 +100,8 @@ class RoleConfig:
     hosts: tuple[HostConfig, ...] = ()
     services: tuple[ServiceConfig, ...] = ()
     extra_l2: tuple[str, ...] = ()
+    # 額外要遮罩值的變數名稱（[policy] extra_mask_names，只能讓遮罩更嚴）
+    extra_mask_names: tuple[str, ...] = ()
     approval_ttl_minutes: int = 30
     secrets: SecretsConfig | None = None
 
@@ -154,6 +157,10 @@ class _RoleConfigParser:
             raise ConfigError("project 必須是小寫英數與連字號（例：myapp）")
         policy = self._data.get("policy", {})
         extra_l2 = self._str_list(policy, "extra_l2", "policy.extra_l2")
+        extra_mask_names = self._str_list(policy, "extra_mask_names", "policy.extra_mask_names")
+        bad = [n for n in extra_mask_names if not _MASK_NAME_RE.match(n)]
+        if bad:
+            raise ConfigError(f"policy.extra_mask_names 只能是環境變數名稱（英數與底線）：{bad[0]!r}")
         ttl = self._data.get("approval_ttl_minutes", 30)
         if not isinstance(ttl, int) or ttl <= 0:
             raise ConfigError("approval_ttl_minutes 必須是正整數")
@@ -169,6 +176,7 @@ class _RoleConfigParser:
             hosts=hosts,
             services=services,
             extra_l2=tuple(extra_l2),
+            extra_mask_names=tuple(extra_mask_names),
             approval_ttl_minutes=ttl,
             secrets=self._parse_secrets(self._data.get("secrets")),
         )

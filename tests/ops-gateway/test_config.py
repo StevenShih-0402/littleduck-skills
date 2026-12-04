@@ -361,3 +361,22 @@ def test_invalid_containers_rejected(project, write_config, value):
     # Act / Assert
     with pytest.raises(ConfigError, match=re.escape("hosts.production.containers")):
         load_role_config(project, "host-ops")
+
+
+@pytest.mark.parametrize(("role", "body"), [("host-ops", BASIC_HOST_OPS), ("service-ops", SERVICES)])
+def test_extra_mask_names_load_for_both_roles(project, write_config, role, body):
+    # Arrange
+    write_config(body + '\n[policy]\nextra_mask_names = ["ECPAY_HASH_IV", "ECPAY_MERCHANT_ID"]\n', role=role)
+    # Act
+    config = load_role_config(project, role)
+    # Assert
+    assert config.extra_mask_names == ("ECPAY_HASH_IV", "ECPAY_MERCHANT_ID")
+
+
+@pytest.mark.parametrize("value", ['["a b"]', '"ECPAY_HASH_IV"', "[1]", '["1ABC"]', '[""]'])
+def test_invalid_extra_mask_names_rejected(project, write_config, value):
+    # Arrange
+    write_config(BASIC_HOST_OPS + f"\n[policy]\nextra_mask_names = {value}\n")
+    # Act / Assert
+    with pytest.raises(ConfigError, match=re.escape("policy.extra_mask_names")):
+        load_role_config(project, "host-ops")

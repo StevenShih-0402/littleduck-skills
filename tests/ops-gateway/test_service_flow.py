@@ -397,3 +397,36 @@ def test_audit_of_service_run_records_role(env, capsys):
     records = [json.loads(line) for line in (env["state"] / "audit.jsonl").read_text().splitlines()]
     runs = [r for r in records if r["subcommand"] == "run"]
     assert runs and all(r["role"] == "service-ops" for r in runs)
+
+
+def test_dns_plan_shows_and_audits_full_ip(env, monkeypatch, capsys):
+    # Arrange：核准 DNS 變更時要看得到完整 IP，IP 遮罩只用於指令輸出
+    text = """
+    role = "service-ops"
+
+    [[steps]]
+    id = "a"
+    target = "cloudflare"
+    tier = "L2"
+    command = ["cf", "dns", "create", "--type", "A", "--name", "api", "--content", "203.0.113.5"]
+    diff = "新增 A api.example.com → 203.0.113.5"
+    verify = ["cf", "dns", "list", "--name", "api", "--type", "A"]
+    rollback = ["cf", "dns", "delete", "--name", "api", "--type", "A"]
+    """
+    api = FakeCloudflare("example.com", "cf-token-value").start()
+    monkeypatch.setenv("LDOPS_CLOUDFLARE_API", api.url)
+    try:
+        _, plan_id, _ = save(env, text, capsys)
+        # Act
+        show = main(["plan", "show", plan_id])
+        shown = capsys.readouterr().out
+        main(["approve", plan_id, "--step", "a"])
+        main(["run", plan_id])
+    finally:
+        api.stop()
+    # Assert
+    audit = (env["state"] / "audit.jsonl").read_text(encoding="utf-8")
+    step_argv = [json.loads(line)["argv"] for line in audit.splitlines() if json.loads(line).get("step_id") == "a"]
+    assert show == 0
+    assert "--content 203.0.113.5" in shown
+    assert any("203.0.113.5" in argv for argv in step_argv)

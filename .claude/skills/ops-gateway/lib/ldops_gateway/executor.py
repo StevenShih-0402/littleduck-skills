@@ -222,7 +222,7 @@ class StepRunner:
         except StepRefused as exc:
             return self._refuse(step, str(exc))
         self._record(step, "run", outcome, digest)
-        self._out.write(self._masker.mask(outcome.summary))
+        self._out.write(self._masker.mask_output(outcome.summary))
         if outcome.result.exit_code != 0:
             self._say(f"✗ {step.id} 執行失敗（結束碼 {outcome.result.exit_code}），開始回滾")
             self._rollback_run(step)
@@ -237,7 +237,7 @@ class StepRunner:
     def _verify(self, step: Step) -> bool:
         result, argv = self._validator.target(step).run(step.verify)
         self._record(step, "verify", StepOutcome(result, argv, result.output))
-        self._out.write(self._masker.mask(result.output))
+        self._out.write(self._masker.mask_output(result.output))
         return result.exit_code == 0
 
     def _rollback_run(self, failed: Step) -> None:
@@ -261,7 +261,7 @@ class StepRunner:
                 result, argv = target.run(action)
                 outcome = StepOutcome(result, argv, result.output)
             self._record(step, "rollback", outcome)
-            self._out.write(self._masker.mask(outcome.summary))
+            self._out.write(self._masker.mask_output(outcome.summary))
             if outcome.result.exit_code != 0:
                 self._say(f"  {step.id} 回滾失敗（結束碼 {outcome.result.exit_code}），請手動處理")
                 return
@@ -289,7 +289,7 @@ class StepRunner:
         result = LocalRunner(timeout=600).run(argv, extra_env={"HCLOUD_TOKEN": token})
         self._record(step, "snapshot", StepOutcome(result, argv, result.output))
         if result.exit_code != 0:
-            self._out.write(self._masker.mask(result.output))
+            self._out.write(self._masker.mask_output(result.output))
             return self._refuse(step, f"L2 前的快照失敗（結束碼 {result.exit_code}），不執行 L2 步驟")
         self._snapshotted.add(host.name)
         self._say(f"  已在 {step.id} 前建立 {hetzner.server} 的快照")

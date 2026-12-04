@@ -195,6 +195,22 @@ def test_read_reports_failure_when_variable_file_is_missing(env, write_config, c
     assert "image.txt" in out
 
 
+def test_read_masks_extra_names_and_ip_in_output_and_audit(env, write_config, capsys):
+    # Arrange
+    write_config(BASIC_HOST_OPS + '\n[policy]\nextra_mask_names = ["ECPAY_HASH_IV"]\n')
+    fake_program(env, "ssh", "ECPAY_HASH_IV=iv-value-123\nGET / from 203.0.113.45\n")
+    # Act
+    code = main(["read", "production", "--", "docker", "compose", "logs", "--tail", "5", "ECPAY_HASH_IV=iv-value-123"])
+    # Assert
+    out = capsys.readouterr().out
+    audit = (env["state"] / "audit.jsonl").read_text(encoding="utf-8")
+    assert code == 0
+    assert "iv-value-123" not in out
+    assert "iv-value-123" not in audit
+    assert "203.0.113.‹masked›" in out
+    assert "203.0.113.45" not in out
+
+
 def test_read_refuses_l1_without_connecting(env, write_config, capsys):
     # Arrange
     write_config(BASIC_HOST_OPS)
