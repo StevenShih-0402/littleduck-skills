@@ -334,3 +334,20 @@ def test_read_api_write_refused_as_l2(env, capsys):
     assert code != 0
     assert "L2" in capsys.readouterr().err
     assert env["fakes"].calls() == []
+
+
+def test_read_refuses_positional_secret_value_without_echo(env, write_config, capsys):
+    # Arrange：值不在 services.env，確保「不回顯」不是靠遮罩規則達成
+    literal = "plain-literal-7c1"
+    config = SERVICE_OPS.replace(
+        "[services.gitlab]\nenabled = false", '[services.gitlab]\nenabled = true\nrepo = "acme/group/myapp"'
+    )
+    write_config(config + f'\n[secrets]\nsource = "dir"\npath = "{env["secrets"]}"\n', role="service-ops")
+    # Act
+    code = main(["read", "gitlab", "--", "glab", "variable", "set", "DEPLOY_KEY", literal])
+    captured = capsys.readouterr()
+    # Assert
+    assert code != 0
+    assert "stdin_secret" in captured.err
+    assert literal not in captured.out + captured.err
+    assert env["fakes"].calls() == []

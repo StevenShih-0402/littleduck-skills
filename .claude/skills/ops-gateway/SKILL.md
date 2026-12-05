@@ -126,7 +126,7 @@ rollback = ["gh", "secret", "delete", "DEPLOY_KEY"]
 
 - `stdin_secret` 只能用在設定 secret／變數的指令（`gh secret set`、`glab variable set|update`、`woodpecker-cli repo secret add|update` 搭配 `--value @/dev/stdin`）。
 - 值從 repo 外的 `<secrets.path>/services.env` 讀出，只在執行當下存在於記憶體：不出現在 argv、輸出（CLI 回顯也會逐字換成 `‹masked›`）、計畫、`plan show` 與稽核紀錄。
-- `command` 以字面值傳秘密（`--body`、`-b`、`--env-file`、`--value <值>` 等）會被拒收。
+- `command` 以字面值傳秘密（`--body`、`-b`、`--env-file`、`--value <值>`，或名稱之後多帶的位置參數，例：`glab variable set <名稱> <值>`）會被拒收；`ldops read` 也一樣拒絕，拒絕訊息不會列出該值。
 
 `plan save` 收件檢查，任一項不合格就整份拒收：TOML 與欄位合法、`role` 已啟用、`target` 是該角色已啟用的主機或服務、沒有禁止步驟、服務指令屬於該服務且沒有自帶範圍、沒有字面秘密值、`stdin_secret` 用在允許的指令且名稱存在於 `services.env`、`put`／`script` 路徑合規、腳本雜湊相符、秘密目錄在 repo 外、L2 有 `diff`／`verify`／`rollback`、`verify` 都是 L0、`rollback` 不是禁止。
 
