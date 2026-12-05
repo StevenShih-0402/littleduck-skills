@@ -193,6 +193,81 @@ def test_literal_value_in_argv_rejected(env, capsys):
     assert "s1" in captured.err and "stdin_secret" in captured.err
 
 
+GITLAB_ENABLED = SERVICE_OPS.replace(
+    "[services.gitlab]\nenabled = false", '[services.gitlab]\nenabled = true\nrepo = "acme/group/myapp"'
+)
+
+GITLAB_SECRET_STEP = """
+role = "service-ops"
+
+[[steps]]
+id = "s1"
+target = "gitlab"
+tier = "L2"
+command = {command}
+stdin_secret = "DEPLOY_KEY"
+diff = "設定變數 DEPLOY_KEY（只列名稱）"
+verify = ["glab", "variable", "list"]
+rollback = {rollback}
+"""
+
+# 不在 services.env 的字面值，確保「不回顯」不是靠遮罩規則達成
+LITERAL = "plain-literal-7c1"
+
+
+@pytest.mark.parametrize(
+    "command, rollback",
+    [
+        (f'["glab", "variable", "set", "DEPLOY_KEY", "{LITERAL}"]', '["glab", "variable", "delete", "DEPLOY_KEY"]'),
+        ('["glab", "variable", "set", "DEPLOY_KEY"]', f'["glab", "variable", "update", "DEPLOY_KEY", "{LITERAL}"]'),
+    ],
+)
+def test_positional_secret_value_in_plan_rejected_without_echo(env, write_config, capsys, command, rollback):
+    # Arrange
+    write_config(GITLAB_ENABLED + f'\n[secrets]\nsource = "dir"\npath = "{env["secrets"]}"\n', role="service-ops")
+    text = GITLAB_SECRET_STEP.format(command=command, rollback=rollback)
+    # Act
+    code, plan_id, captured = save(env, text, capsys)
+    # Assert
+    assert code != 0
+    assert plan_id is None
+    assert "s1" in captured.err and "stdin_secret" in captured.err
+    assert LITERAL not in captured.out + captured.err
+    assert LITERAL not in state_text(env)
+
+
+def test_gitlab_variable_name_only_runs_value_through_stdin(env, write_config, capsys):
+    # Arrange
+    write_config(GITLAB_ENABLED + f'\n[secrets]\nsource = "dir"\npath = "{env["secrets"]}"\n', role="service-ops")
+    text = GITLAB_SECRET_STEP.format(
+        command='["glab", "variable", "set", "DEPLOY_KEY", "--masked", "--description", "deploy key"]',
+        rollback='["glab", "variable", "delete", "DEPLOY_KEY"]',
+    )
+    code, plan_id, _ = save(env, text, capsys)
+    assert code == 0
+    assert main(["approve", plan_id, "--step", "s1"]) == 0
+    capsys.readouterr()
+    # Act
+    run = main(["run", plan_id])
+    captured = capsys.readouterr()
+    # Assert
+    assert run == 0
+    glab_set = next(c for c in env["fakes"].calls() if c["argv"][:2] == ["variable", "set"])
+    assert glab_set["argv"] == [
+        "variable",
+        "set",
+        "--repo",
+        "acme/group/myapp",
+        "DEPLOY_KEY",
+        "--masked",
+        "--description",
+        "deploy key",
+    ]
+    assert glab_set["stdin"] == SECRET_VALUE
+    assert SECRET_VALUE not in captured.out + captured.err
+    assert SECRET_VALUE not in state_text(env)
+
+
 def test_stdin_secret_on_non_secret_command_rejected(env, capsys):
     # Arrange
     text = """

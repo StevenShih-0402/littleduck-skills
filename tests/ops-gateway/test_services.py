@@ -297,6 +297,62 @@ def test_literal_secret_value_is_a_problem(config, argv):
     assert "stdin_secret" in problem
 
 
+POSITIONAL_SECRET = "s3cr3t-value"
+
+
+@pytest.mark.parametrize(
+    "config, argv",
+    [
+        (GITLAB, ["glab", "variable", "set", "DEPLOY_KEY", POSITIONAL_SECRET]),
+        (GITLAB, ["glab", "variable", "update", "DEPLOY_KEY", POSITIONAL_SECRET]),
+        (GITHUB, ["gh", "secret", "set", "DEPLOY_KEY", POSITIONAL_SECRET]),
+        (WOODPECKER, ["woodpecker-cli", "repo", "secret", "add", "--name", "K", POSITIONAL_SECRET]),
+        (WOODPECKER, ["woodpecker-cli", "repo", "secret", "update", "--name", "K", POSITIONAL_SECRET]),
+        # -p 是 --protected（布林），不能把名稱當成它的值吃掉
+        (GITLAB, ["glab", "variable", "set", "-p", "DEPLOY_KEY", POSITIONAL_SECRET]),
+    ],
+)
+def test_positional_secret_value_is_refused_without_echo(config, argv):
+    # Arrange
+    service = target(config)
+    # Act
+    problems = [service.problem(argv), service.secret_value_problem(argv)]
+    # Assert
+    for problem in problems:
+        assert "stdin_secret" in problem
+        assert POSITIONAL_SECRET not in problem
+
+
+@pytest.mark.parametrize(
+    "config, argv",
+    [
+        (GITLAB, ["glab", "variable", "set", "DEPLOY_KEY"]),
+        (GITLAB, ["glab", "variable", "update", "DEPLOY_KEY", "--masked"]),
+        (GITLAB, ["glab", "variable", "set", "DEPLOY_KEY", "-p", "--masked"]),
+        (GITLAB, ["glab", "variable", "set", "DEPLOY_KEY", "-d", "deploy key", "-s", "prod", "-t", "file", "--masked"]),
+        (GITLAB, ["glab", "variable", "set", "DEPLOY_KEY", "--description=deploy key", "--raw"]),
+        (GITHUB, ["gh", "secret", "set", "DEPLOY_KEY", "--env", "prod"]),
+        (GITHUB, ["gh", "secret", "set", "DEPLOY_KEY", "-a", "dependabot", "-e", "prod"]),
+    ],
+)
+def test_secret_name_only_has_no_problem(config, argv):
+    # Arrange
+    service = target(config)
+    # Act / Assert
+    assert service.problem(argv) == ""
+    assert service.secret_value_problem(argv) == ""
+
+
+def test_shared_page_flag_still_takes_a_value_for_queries():
+    # Arrange：共用表的 -p 仍是 --page，查詢指令的計數不受秘密指令專用表影響
+    argv = ["glab", "ci", "trace", "lint", "-p", "99"]
+    # Act
+    classification = target(GITLAB).classify(argv)
+    # Assert
+    assert target(GITLAB).problem(argv) == ""
+    assert classification.tier is Tier.L0
+
+
 def test_woodpecker_stdin_value_is_allowed():
     # Arrange
     argv = ["woodpecker-cli", "repo", "secret", "add", "--name", "K", "--value", "@/dev/stdin"]
