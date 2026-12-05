@@ -150,6 +150,57 @@ def test_unknown_subcommand_defaults_to_l2():
     assert result.tier is Tier.L2
 
 
+def test_api_write_inside_scope_is_l2():
+    # Arrange / Act
+    result = target(GITHUB).classify(["gh", "api", "repos/acme/myapp", "-X", "DELETE"])
+    # Assert
+    assert result.tier is Tier.L2
+
+
+@pytest.mark.parametrize(
+    "config, argv",
+    [
+        (GITHUB, ["gh", "api", "repos/acme/myapp/vulnerability-alerts"]),
+        (GITLAB, ["glab", "api", "projects/acme%2Fgroup%2Fmyapp/pipeline_schedules"]),
+    ],
+)
+def test_allowlisted_api_read_is_l0_without_added_scope(config, argv):
+    # Arrange
+    service = target(config)
+    # Act
+    problem = service.problem(argv)
+    result = service.classify(argv)
+    prepared = service.prepare(argv)
+    # Assert
+    assert problem == ""
+    assert result.tier is Tier.L0
+    assert prepared == argv
+
+
+@pytest.mark.parametrize(
+    "config, argv",
+    [
+        (GITHUB, ["gh", "api", "repos/other/repo"]),
+        (GITHUB, ["gh", "api", "user"]),
+        (GITLAB, ["glab", "api", "projects/:fullpath"]),
+    ],
+)
+def test_api_outside_scope_is_a_problem(config, argv):
+    # Arrange / Act
+    problem = target(config).problem(argv)
+    # Assert
+    assert "api" in problem
+
+
+def test_extra_l2_tightens_allowlisted_api_read():
+    # Arrange
+    strict = target(GITHUB, extra_l2=("gh api",))
+    # Act
+    result = strict.classify(["gh", "api", "repos/acme/myapp/vulnerability-alerts"])
+    # Assert
+    assert result.tier is Tier.L2
+
+
 def test_extra_l2_only_tightens():
     # Arrange
     strict = target(GITHUB, extra_l2=("gh secret list",))

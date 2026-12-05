@@ -7,12 +7,13 @@ from dataclasses import dataclass
 
 from .config import ServiceConfig
 from .runners import LocalRunner, Runner, RunResult
+from .service_api import GITHUB_API, GITLAB_API, ApiPolicy
 from .targets import Target
 from .tiers import Classification, Tier, matches_extra_l2, parse_extra_l2, unmatched
 
 SCOPE_FLAG = "flag"  # 以旗標補上範圍（例：--repo acme/myapp）
 SCOPE_POSITIONAL = "positional"  # 以第一個位置參數補上範圍（woodpecker pipeline 系列）
-SCOPE_NONE = "none"  # 不補範圍（api 之類無法限定範圍的指令，一律 L2）
+SCOPE_NONE = "none"  # 不補範圍（api 改由端點檢查範圍，cf 由內建 client 帶 zone）
 
 WOODPECKER_STDIN = "@/dev/stdin"
 _WORD_RE = re.compile(r"^[a-z][a-z-]*$")
@@ -52,6 +53,7 @@ class ServiceTarget(Target):
     secret_options: tuple[str, ...] = ()  # 秘密值旗標（只在 secret_setter 規則上檢查）
     rules: tuple[Rule, ...] = ()
     supported_note = ""  # 非空時，比對不到規則的指令視為不支援
+    api_policy: ApiPolicy | None = None  # 有設定時，<program> api 改由它檢查範圍與分級
 
     def __init__(self, service: ServiceConfig, extra_l2: tuple[str, ...] = ()):
         self.service = service
@@ -64,7 +66,9 @@ class ServiceTarget(Target):
         rule = self.match(argv)
         if rule is not None and rule.tier is FORBIDDEN:
             return Classification(FORBIDDEN, rule.reason)
-        if rule is None:
+        if self._is_api(argv):
+            result = self.api_policy.classify(argv, self.service.scope)
+        elif rule is None:
             result = unmatched(argv)
         elif len(self.positionals(argv, rule)) < rule.min_positionals:
             result = Classification(max(rule.tier, L2), rule.missing_reason)
@@ -89,6 +93,8 @@ class ServiceTarget(Target):
         option = next((o for o in self.scope_options if find_option(argv, (o,))[0]), None)
         if option:
             return f"範圍由設定檔決定（{self.service.scope}），不能自帶 {option}"
+        if self._is_api(argv):
+            return self.api_policy.problem(argv, self.service.scope)
         rule = self.match(argv)
         if rule is None and self.supported_note:
             return self.supported_note
@@ -101,6 +107,9 @@ class ServiceTarget(Target):
             if note:
                 return f"範圍由設定檔決定（{self.service.scope}），{note}"
         return ""
+
+    def _is_api(self, argv: list[str]) -> bool:
+        return self.api_policy is not None and argv[1:2] == ["api"]
 
     def positionals(self, argv: list[str], rule: Rule) -> list[str]:
         out, skip = [], False
@@ -212,6 +221,7 @@ class GithubService(ServiceTarget):
         "-t",
     )
     secret_options = ("--body", "-b", "--env-file", "-f")
+    api_policy = GITHUB_API
     rules = (
         _r("secret list", L0, "列出 secret 名稱（不含值）"),
         _r("variable list", L0, "列出 Actions 變數"),
@@ -257,6 +267,7 @@ class GitlabService(ServiceTarget):
         "-F",
     )
     secret_options = ("--value", "-v")
+    api_policy = GITLAB_API
     rules = (
         _r("variable list", L0, "列出 CI/CD 變數名稱"),
         _r("ci list", L0, "列出 pipeline"),

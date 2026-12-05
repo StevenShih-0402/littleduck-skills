@@ -430,3 +430,58 @@ def test_dns_plan_shows_and_audits_full_ip(env, monkeypatch, capsys):
     assert show == 0
     assert "--content 203.0.113.5" in shown
     assert any("203.0.113.5" in argv for argv in step_argv)
+
+
+# ---------- api 端點範圍（SDP-230） ----------
+
+API_STEP = """
+role = "service-ops"
+
+[[steps]]
+id = "s1"
+target = "{target}"
+tier = "L2"
+command = {command}
+diff = "x"
+verify = {verify}
+rollback = "none"
+rollback_note = "x"
+"""
+
+
+@pytest.mark.parametrize(
+    "target, command, verify",
+    [
+        ("github", '["gh", "api", "user"]', '["gh", "secret", "list"]'),
+        ("github", '["gh", "api", "graphql", "-f", "query=x"]', '["gh", "secret", "list"]'),
+        ("gitlab", '["glab", "api", "projects/:fullpath"]', '["glab", "variable", "list"]'),
+    ],
+)
+def test_plan_with_api_outside_scope_rejected(env, write_config, capsys, target, command, verify):
+    # Arrange
+    config = SERVICE_OPS.replace(
+        "[services.gitlab]\nenabled = false", '[services.gitlab]\nenabled = true\nrepo = "acme/myapp"'
+    )
+    write_config(config + f'\n[secrets]\nsource = "dir"\npath = "{env["secrets"]}"\n', role="service-ops")
+    text = API_STEP.format(target=target, command=command, verify=verify)
+    # Act
+    code, plan_id, captured = save(env, text, capsys)
+    # Assert
+    assert code != 0
+    assert plan_id is None
+    assert "s1" in captured.err and "api" in captured.err
+
+
+def test_plan_with_in_scope_api_write_saved_as_l2(env, capsys):
+    # Arrange
+    text = API_STEP.format(
+        target="github",
+        command='["gh", "api", "repos/acme/myapp/hooks", "-X", "POST"]',
+        verify='["gh", "secret", "list"]',
+    )
+    # Act
+    code, plan_id, captured = save(env, text, capsys)
+    # Assert
+    assert code == 0
+    assert plan_id is not None
+    assert "L2" in captured.out

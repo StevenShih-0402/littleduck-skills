@@ -302,3 +302,35 @@ def test_read_ci_trace_without_job_refused(gitlab_env, capsys):
     assert code != 0
     assert "L2" in capsys.readouterr().err
     assert gitlab_env["fakes"].calls() == []
+
+
+def test_read_allowlisted_api_runs_without_added_scope(env, capsys):
+    # Arrange
+    env["fakes"].respond("gh", ["api"], "")
+    # Act
+    code = main(["read", "github", "--", "gh", "api", "repos/acme/myapp/vulnerability-alerts"])
+    # Assert
+    assert code == 0
+    call = env["fakes"].calls()[0]
+    assert call["argv"] == ["api", "repos/acme/myapp/vulnerability-alerts"]
+    assert call["env"]["GH_REPO"] == "acme/myapp"
+    assert audit_records(env)[-1]["tier"] == "L0"
+
+
+def test_read_api_outside_scope_refused(env, capsys):
+    # Arrange / Act
+    code = main(["read", "github", "--", "gh", "api", "repos/other/repo"])
+    # Assert
+    assert code != 0
+    assert "acme/myapp" in capsys.readouterr().err
+    assert env["fakes"].calls() == []
+    assert audit_records(env)[-1]["decision"] == "refused"
+
+
+def test_read_api_write_refused_as_l2(env, capsys):
+    # Arrange / Act
+    code = main(["read", "github", "--", "gh", "api", "repos/acme/myapp", "-X", "PATCH"])
+    # Assert
+    assert code != 0
+    assert "L2" in capsys.readouterr().err
+    assert env["fakes"].calls() == []
