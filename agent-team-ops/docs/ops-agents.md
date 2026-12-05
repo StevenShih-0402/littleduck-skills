@@ -217,9 +217,9 @@ sequenceDiagram
 
 | 分級 | 例子 |
 |------|------|
-| L0 讀取 | `gh secret list`、`gh run list`、`glab variable list`、`woodpecker-cli repo secret ls`、`woodpecker-cli pipeline ls`、`cf dns list` |
+| L0 讀取 | `gh secret list`、`gh run list`、`gh pr list`、`glab variable list`、`glab ci trace <job>`、`glab schedule list`、`gh api`／`glab api` 的唯讀白名單端點、`woodpecker-cli repo secret ls`、`woodpecker-cli pipeline ls`、`cf dns list` |
 | L1 操作 | `gh workflow run`、`gh run rerun`、`glab ci run`、`woodpecker-cli pipeline start` |
-| L2 變更 | 設定或刪除 secret／變數、`cf dns create`／`delete`、`gh api`、`glab api`，以及所有比對不到規則的指令 |
+| L2 變更 | 設定或刪除 secret／變數、`cf dns create`／`delete`、白名單以外或帶寫入旗標的 `gh api`／`glab api`，以及所有比對不到規則的指令 |
 | 禁止 | 刪除或封存 repo、`woodpecker-cli pipeline purge`、刪除 Cloudflare zone |
 
 完整規則見 `.claude/skills/ops-gateway/SKILL.md` 與 `.claude/skills/service-ops/references/`。設定檔的 `[policy] extra_l2` 只能把指令調嚴，不提供調鬆的選項；L1 也沒有自動核准的設定。
@@ -258,6 +258,13 @@ sequenceDiagram
 
 另外，指令輸出裡的 IP 現在會遮掉最後一段（計畫內容與稽核紀錄保留完整 IP）。改完跑一次 `ldops doctor` 確認設定有效。
 
+### 升級網關：外部服務的唯讀查詢與 api 範圍
+
+重跑 `install.sh agent-team-ops` 會更新 `ops-gateway` 與 `service-ops`，設定檔不用改。新版有以下變化：
+
+- **新增 L0**：`glab ci trace <job>`、`glab schedule list`、`gh pr list`、`gh pr view`，以及 `gh api`／`glab api` 的唯讀白名單端點。Replica 查這些資料不再需要你逐步核准。
+- **api 改為先驗範圍**：端點不在設定的 repo 底下（其他 repo、`user`、`graphql`、placeholder、自帶 `--hostname`）時一律拒絕。以前這類指令是 L2，可經你核准後執行。已存檔的計畫若含這類步驟，重新 `plan save` 會被退件；真的需要時請手動操作。
+
 ### 從只有 Gin 的版本升級（加入 Replica）
 
 重跑 `install.sh agent-team-ops` 時：
@@ -291,7 +298,7 @@ sequenceDiagram
 - **非 root 的 deploy 帳號**：注意加入 `docker` 群組等同 root；要更嚴就改用 rootless Docker，或用 sudoers 只允許特定指令。
 - **SSH 限制**：只用金鑰登入、防火牆限制來源 IP、啟用 fail2ban。Gin 的「主機強化檢查」可以幫你確認這些設定。
 - **token 最小範圍**：Hetzner token 只給需要的專案；GitHub／GitLab／Cloudflare 的 token 只授權設定檔中的那個 repo 或 zone（建議權限見第 3 節）；各平台開 MFA。
-- **網關的範圍限定不是權限邊界**：網關會補上 repo／zone 並拒絕自帶範圍，但 `gh api`、`glab api` 仍可指定任意路徑（列為 L2、逐步核准）。token 本身只授權單一 repo／zone，才是真正的限制。
+- **網關的範圍限定不是權限邊界**：網關會補上 repo／zone，並拒絕自帶範圍、PR URL 與設定 repo 以外的 `gh api`／`glab api` 端點。但它只看指令文字，token 本身只授權單一 repo／zone 才是真正的限制。
 - **不要用 `bypassPermissions` 執行 Claude Code**：核准流程依賴 Claude Code 的權限提示（見第 4 節）。
 - **AI 工具本身的權限**：專案若註冊了 docker MCP，它等同拿到本機 docker（接近 root）。維運 Agent 不使用任何 MCP 碰正式環境；請檢討是否還需要它。
 
