@@ -264,3 +264,73 @@ def test_audit_without_role_lists_both_enabled_roles(env, write_config, capsys):
     assert code == 0 and only_host == 0
     roles = [json.loads(line)["role"] for line in out.splitlines()]
     assert roles == ["service-ops", "host-ops", "host-ops"]
+
+
+# ---------- read：job log、API 範圍（SDP-230） ----------
+
+JOB_LOG_TOKEN = "glpat-ABCDEFGHIJ0123456789"
+
+
+@pytest.fixture
+def gitlab_env(env, write_config):
+    config = SERVICE_OPS.replace(
+        "[services.gitlab]\nenabled = false", '[services.gitlab]\nenabled = true\nrepo = "acme/group/myapp"'
+    )
+    write_config(config + f'\n[secrets]\nsource = "dir"\npath = "{env["secrets"]}"\n', role="service-ops")
+    return env
+
+
+def test_read_ci_trace_runs_with_scope_and_masks_log(gitlab_env, capsys):
+    # Arrange
+    log = f"Running e2e\nexport DEPLOY_TOKEN={JOB_LOG_TOKEN}\n42 passed\n"
+    gitlab_env["fakes"].respond("glab", ["ci", "trace"], log)
+    # Act
+    code = main(["read", "gitlab", "--", "glab", "ci", "trace", "224356863"])
+    # Assert
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "42 passed" in out
+    assert JOB_LOG_TOKEN not in out
+    assert JOB_LOG_TOKEN not in audit_text(gitlab_env)
+    assert gitlab_env["fakes"].calls()[0]["argv"] == ["ci", "trace", "--repo", "acme/group/myapp", "224356863"]
+
+
+def test_read_ci_trace_without_job_refused(gitlab_env, capsys):
+    # Arrange / Act
+    code = main(["read", "gitlab", "--", "glab", "ci", "trace"])
+    # Assert
+    assert code != 0
+    assert "L2" in capsys.readouterr().err
+    assert gitlab_env["fakes"].calls() == []
+
+
+def test_read_allowlisted_api_runs_without_added_scope(env, capsys):
+    # Arrange
+    env["fakes"].respond("gh", ["api"], "")
+    # Act
+    code = main(["read", "github", "--", "gh", "api", "repos/acme/myapp/vulnerability-alerts"])
+    # Assert
+    assert code == 0
+    call = env["fakes"].calls()[0]
+    assert call["argv"] == ["api", "repos/acme/myapp/vulnerability-alerts"]
+    assert call["env"]["GH_REPO"] == "acme/myapp"
+    assert audit_records(env)[-1]["tier"] == "L0"
+
+
+def test_read_api_outside_scope_refused(env, capsys):
+    # Arrange / Act
+    code = main(["read", "github", "--", "gh", "api", "repos/other/repo"])
+    # Assert
+    assert code != 0
+    assert "acme/myapp" in capsys.readouterr().err
+    assert env["fakes"].calls() == []
+    assert audit_records(env)[-1]["decision"] == "refused"
+
+
+def test_read_api_write_refused_as_l2(env, capsys):
+    # Arrange / Act
+    code = main(["read", "github", "--", "gh", "api", "repos/acme/myapp", "-X", "PATCH"])
+    # Assert
+    assert code != 0
+    assert "L2" in capsys.readouterr().err
+    assert env["fakes"].calls() == []

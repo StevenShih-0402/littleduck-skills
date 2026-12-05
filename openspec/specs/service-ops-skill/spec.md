@@ -61,6 +61,17 @@ The skill SHALL provide `references/github.md`, `gitlab.md`, `cloudflare.md` and
 - **WHEN** the agent reads `references/cloudflare.md` to add and then delete a DNS record
 - **THEN** it finds the `cf dns create` and `cf dns delete` argv forms, both L2, with `cf dns list` as the L0 verification
 
+#### Scenario: Reading a GitLab job log
+
+- **WHEN** the agent reads `references/gitlab.md` to check how many tests an e2e job ran
+- **THEN** it finds `["glab", "ci", "trace", "<job-id>"]` as L0 with a note that a job must be given, the output is masked and truncated to head and tail, and a running job stops at the timeout
+- **AND** the reference states the glab version it was checked against with `--help`
+
+#### Scenario: Reading repository security settings
+
+- **WHEN** the agent reads `references/github.md` to check Dependabot alerts and security fixes
+- **THEN** it finds the L0 `gh api` allowlist with the endpoints written for the configured repo, the read options allowed, and that other in-scope endpoints are L2 while endpoints outside the repo, placeholders, `graphql` and `--hostname` are refused
+
 ### Requirement: Service-ops never edits code or bypasses the gateway
 
 The skill SHALL state that the agent does not modify code, CI configuration files or `ops/` settings, does not call `gh`, `glab`, `woodpecker-cli`, `curl` or any program other than `ldops`, and does not pass scope arguments (repo, zone) itself; changes to repository files are reported back for a developer agent to make in a PR.

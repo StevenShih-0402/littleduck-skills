@@ -79,9 +79,124 @@ def test_service_forbidden_commands(config, argv):
     assert target(config).classify(argv).tier is Tier.FORBIDDEN
 
 
+@pytest.mark.parametrize(
+    "config, argv",
+    [
+        (GITLAB, ["glab", "ci", "trace", "224356863"]),
+        (GITLAB, ["glab", "ci", "trace", "lint", "-p", "99"]),
+        (GITLAB, ["glab", "ci", "trace", "--pipeline-id", "99", "lint"]),
+        (GITLAB, ["glab", "schedule", "list"]),
+        (GITHUB, ["gh", "pr", "list"]),
+        (GITHUB, ["gh", "pr", "list", "--state", "open", "--search", "author:app/dependabot"]),
+        (GITHUB, ["gh", "pr", "view", "42"]),
+        (GITHUB, ["gh", "pr", "view", "feature/x", "--json", "title"]),
+        (GITHUB, ["gh", "run", "view", "123", "--log"]),
+    ],
+)
+def test_ci_logs_schedules_and_pull_requests_are_l0(config, argv):
+    # Arrange
+    service = target(config)
+    # Act
+    problem = service.problem(argv)
+    result = service.classify(argv)
+    # Assert
+    assert problem == ""
+    assert result.tier is Tier.L0
+
+
+def test_ci_trace_without_job_is_l2():
+    # Arrange
+    service = target(GITLAB)
+    # Act
+    result = service.classify(["glab", "ci", "trace"])
+    # Assert
+    assert service.problem(["glab", "ci", "trace"]) == ""
+    assert result.tier is Tier.L2
+    assert "job" in result.reason
+
+
+def test_ci_trace_with_two_jobs_is_a_problem():
+    # Arrange / Act
+    problem = target(GITLAB).problem(["glab", "ci", "trace", "1", "2"])
+    # Assert
+    assert "設定檔" in problem
+
+
+def test_ci_trace_gets_scope_before_job():
+    # Arrange / Act
+    argv = target(GITLAB).prepare(["glab", "ci", "trace", "224356863"])
+    # Assert
+    assert argv == ["glab", "ci", "trace", "--repo", "acme/group/myapp", "224356863"]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["gh", "pr", "view", "https://github.com/other/repo/pull/1"],
+        ["gh", "pr", "list", "https://github.com/other/repo"],
+    ],
+)
+def test_pull_request_url_is_a_problem(argv):
+    # Arrange / Act
+    problem = target(GITHUB).problem(argv)
+    # Assert
+    assert "設定檔" in problem
+
+
 def test_unknown_subcommand_defaults_to_l2():
     # Arrange / Act
-    result = target(GITHUB).classify(["gh", "api", "repos/x/y", "-X", "DELETE"])
+    result = target(GITHUB).classify(["gh", "repo", "edit", "--visibility", "public"])
+    # Assert
+    assert result.tier is Tier.L2
+
+
+def test_api_write_inside_scope_is_l2():
+    # Arrange / Act
+    result = target(GITHUB).classify(["gh", "api", "repos/acme/myapp", "-X", "DELETE"])
+    # Assert
+    assert result.tier is Tier.L2
+
+
+@pytest.mark.parametrize(
+    "config, argv",
+    [
+        (GITHUB, ["gh", "api", "repos/acme/myapp/vulnerability-alerts"]),
+        (GITLAB, ["glab", "api", "projects/acme%2Fgroup%2Fmyapp/pipeline_schedules"]),
+    ],
+)
+def test_allowlisted_api_read_is_l0_without_added_scope(config, argv):
+    # Arrange
+    service = target(config)
+    # Act
+    problem = service.problem(argv)
+    result = service.classify(argv)
+    prepared = service.prepare(argv)
+    # Assert
+    assert problem == ""
+    assert result.tier is Tier.L0
+    assert prepared == argv
+
+
+@pytest.mark.parametrize(
+    "config, argv",
+    [
+        (GITHUB, ["gh", "api", "repos/other/repo"]),
+        (GITHUB, ["gh", "api", "user"]),
+        (GITLAB, ["glab", "api", "projects/:fullpath"]),
+    ],
+)
+def test_api_outside_scope_is_a_problem(config, argv):
+    # Arrange / Act
+    problem = target(config).problem(argv)
+    # Assert
+    assert "api" in problem
+
+
+def test_extra_l2_tightens_allowlisted_api_read():
+    # Arrange
+    strict = target(GITHUB, extra_l2=("gh api",))
+    # Act
+    result = strict.classify(["gh", "api", "repos/acme/myapp/vulnerability-alerts"])
     # Assert
     assert result.tier is Tier.L2
 

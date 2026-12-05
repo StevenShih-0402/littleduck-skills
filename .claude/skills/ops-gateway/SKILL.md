@@ -65,12 +65,21 @@ ldops <子指令> …                                   # 需自行把 bin/ 放�
 
 | 分級 | 外部服務（內建規則） |
 |------|------|
-| L0 | `gh secret list`／`variable list`／`run list`／`run view`／`workflow list`／`workflow view`、`glab variable list`／`ci list`／`ci get`、`woodpecker-cli repo secret ls`／`show`、`repo show`、`pipeline ls`／`last`／`show`／`ps`、`cf dns list` |
+| L0 | `gh secret list`／`variable list`／`run list`／`run view`（含 `--log`）／`workflow list`／`workflow view`／`pr list`／`pr view <編號或分支>`、`glab variable list`／`ci list`／`ci get`／`ci trace <job>`／`schedule list`、`gh api`／`glab api` 的唯讀白名單端點（見下方）、`woodpecker-cli repo secret ls`／`show`、`repo show`、`pipeline ls`／`last`／`show`／`ps`、`cf dns list` |
 | L1 | `gh workflow run`／`run rerun`／`run cancel`、`glab ci run`／`ci retry`、`woodpecker-cli pipeline start`／`stop` |
-| L2 | 設定或刪除 secret／變數、`cf dns create`／`delete`、`gh api`／`glab api`，以及其他比對不到的指令 |
+| L2 | 設定或刪除 secret／變數、`cf dns create`／`delete`、白名單以外或帶寫入旗標的 `gh api`／`glab api`，以及其他比對不到的指令 |
 | 禁止 | `gh`／`glab repo delete`／`archive`、`woodpecker-cli repo rm`／`pipeline purge`、`cf zone delete` |
 
-指令開頭必須是該服務的程式（`gh`、`glab`、`woodpecker-cli`、`cf`），`--repo`、`-R`、`--repository`、`--org`、`--zone` 等範圍參數一律由網關補上，Agent 自帶就拒絕。
+指令開頭必須是該服務的程式（`gh`、`glab`、`woodpecker-cli`、`cf`），`--repo`、`-R`、`--repository`、`--org`、`--zone` 等範圍參數一律由網關補上，Agent 自帶就拒絕。`gh pr view`／`pr list` 不能帶 PR URL（URL 會自帶 repo），一樣拒絕。
+
+`gh api`／`glab api` 不補範圍，改為檢查端點：
+
+- 端點必須寫出設定的 repo：`repos/<repo>/…`、`projects/<URL 編碼的 repo>/…`。
+- 以下一律拒絕：其他 repo、`user`、`graphql`、placeholder（`{owner}`、`:fullpath`）、數字 project id、自帶 `--hostname`。
+- 範圍內只有固定白名單端點，且只帶唯讀旗標（`--jq`、`--paginate`、`-X GET` 等）時才是 L0：
+  - GitHub：`repos/<repo>`、`…/vulnerability-alerts`、`…/automated-security-fixes`
+  - GitLab：`projects/<編碼 repo>`、`…/pipeline_schedules`
+- 其餘皆為 L2。完整清單見 service-ops 的 references。
 
 `read` 拒絕 L1／L2 時，把那一步寫進計畫；禁止的動作只能附上給 user 手動執行的完整單行指令。不要換一種寫法重試。
 
