@@ -4,7 +4,7 @@
 
 - 範圍：網關在子指令之後補上 `--repo <設定的 repo>`（可含多層群組，例：`acme/group/myapp`）。**不要**自帶 `--repo`／`-R`／`--group`／`-g`。
 - 憑證：使用 `glab auth login` 的登入狀態；設定了 `token_env` 時，網關把該變數的值當成 `GITLAB_TOKEN` 傳給 `glab`。
-- 秘密值：`glab variable set|update <名稱>` 未給 `--value` 時從 stdin 讀值，計畫寫 `stdin_secret = "<名稱>"`。`--value`／`-v` 一律拒收。
+- 秘密值：`glab variable set|update <名稱>` 未給 `--value` 時從 stdin 讀值，計畫寫 `stdin_secret = "<名稱>"`。`--value`／`-v` 一律拒收；值也不能寫成名稱之後的第二個位置參數（`glab variable set <名稱> <值>`），多帶位置參數一律拒收。旗標 `-p` 是 `--protected`（不帶值），`-d`／`--description` 的描述文字不算位置參數。
 
 ## 指令與分級
 

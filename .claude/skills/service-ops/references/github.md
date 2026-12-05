@@ -4,7 +4,7 @@
 
 - 範圍：網關在子指令之後補上 `--repo <設定的 repo>`，並設 `GH_REPO`。**不要**自帶 `--repo`／`-R`／`--org`／`--user`。
 - 憑證：使用 `gh auth login` 的登入狀態；設定了 `token_env` 時，網關把該變數的值當成 `GH_TOKEN` 傳給 `gh`。
-- 秘密值：`gh secret set <名稱>` 未給 `--body` 時從 stdin 讀值，所以計畫寫 `stdin_secret = "<名稱>"` 即可。`--body`／`-b`／`--env-file`／`-f` 一律拒收。
+- 秘密值：`gh secret set <名稱>` 未給 `--body` 時從 stdin 讀值，所以計畫寫 `stdin_secret = "<名稱>"` 即可。`--body`／`-b`／`--env-file`／`-f` 一律拒收；名稱之後多帶的位置參數會被當成秘密值拒收。
 
 ## 指令與分級
 
