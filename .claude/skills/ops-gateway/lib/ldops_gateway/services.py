@@ -2,6 +2,7 @@
 # 外部服務目標（GitHub、GitLab、Woodpecker、Cloudflare）：各服務以規則表分級，網關補上設定的範圍參數（自帶即拒絕），秘密值只能經 stdin 注入。
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from .config import ServiceConfig
@@ -27,6 +28,10 @@ class Rule:
     scope: str = SCOPE_FLAG
     max_positionals: int | None = None  # words 之後 Agent 可帶的位置參數數量；None 為不限
     secret_setter: bool = False  # 可經 stdin 收秘密值
+    min_positionals: int = 0  # 少於此數時不算唯讀（例：glab ci trace 不帶 job 會進互動選單），分級調為 L2
+    missing_reason: str = ""  # 位置參數不足時的 L2 理由
+    # 檢查位置參數會不會繞過範圍（例：PR URL 自帶 repo）；回傳空字串表示通過，否則為說明
+    positional_check: Callable[[list[str]], str] | None = None
 
 
 def _r(words: str, tier: Tier, reason: str, **kwargs) -> Rule:
@@ -59,7 +64,12 @@ class ServiceTarget(Target):
         rule = self.match(argv)
         if rule is not None and rule.tier is FORBIDDEN:
             return Classification(FORBIDDEN, rule.reason)
-        result = Classification(rule.tier, rule.reason) if rule is not None else unmatched(argv)
+        if rule is None:
+            result = unmatched(argv)
+        elif len(self.positionals(argv, rule)) < rule.min_positionals:
+            result = Classification(max(rule.tier, L2), rule.missing_reason)
+        else:
+            result = Classification(rule.tier, rule.reason)
         if result.tier < L2 and matches_extra_l2(self._extra_l2, argv):
             return Classification(L2, "符合設定檔 [policy] extra_l2，調為 L2")
         return result
@@ -86,6 +96,10 @@ class ServiceTarget(Target):
             extra = self.positionals(argv, rule)
             if len(extra) > rule.max_positionals:
                 return f"範圍由設定檔決定（{self.service.scope}），不能自帶 repo 或多餘的位置參數：{' '.join(extra)}"
+        if rule is not None and rule.positional_check is not None:
+            note = rule.positional_check(self.positionals(argv, rule))
+            if note:
+                return f"範圍由設定檔決定（{self.service.scope}），{note}"
         return ""
 
     def positionals(self, argv: list[str], rule: Rule) -> list[str]:
@@ -157,11 +171,46 @@ class ServiceTarget(Target):
         return {"name": self.name, "scope": self.service.scope, "token_env": self.service.token_env}
 
 
+def _no_url(positionals: list[str]) -> str:
+    """PR URL 會以自己的 repo 蓋過網關補上的 --repo，一律不收。"""
+    urls = [p for p in positionals if "://" in p]
+    return f"不能以 URL 指定 PR：{' '.join(urls)}" if urls else ""
+
+
 class GithubService(ServiceTarget):
     program = "gh"
     token_variable = "GH_TOKEN"
     scope_options = ("--repo", "-R", "--org", "-o", "--user", "-u")
-    value_options = ("--limit", "-L", "--branch", "-b", "--workflow", "-w", "--json", "--env", "-e", "--app", "-a")
+    value_options = (
+        "--limit",
+        "-L",
+        "--branch",
+        "-b",
+        "--workflow",
+        "-w",
+        "--json",
+        "--env",
+        "-e",
+        "--app",
+        "-a",
+        "--state",
+        "-s",
+        "--search",
+        "-S",
+        "--label",
+        "-l",
+        "--author",
+        "-A",
+        "--assignee",
+        "--base",
+        "-B",
+        "--head",
+        "-H",
+        "--jq",
+        "-q",
+        "--template",
+        "-t",
+    )
     secret_options = ("--body", "-b", "--env-file", "-f")
     rules = (
         _r("secret list", L0, "列出 secret 名稱（不含值）"),
@@ -170,6 +219,8 @@ class GithubService(ServiceTarget):
         _r("run view", L0, "檢視 workflow 執行結果"),
         _r("workflow list", L0, "列出 workflow"),
         _r("workflow view", L0, "檢視 workflow"),
+        _r("pr list", L0, "列出 pull request", max_positionals=0, positional_check=_no_url),
+        _r("pr view", L0, "檢視 pull request", max_positionals=1, positional_check=_no_url),
         _r("workflow run", L1, "觸發 workflow_dispatch，可重複執行"),
         _r("run rerun", L1, "重新執行 workflow"),
         _r("run cancel", L1, "取消執行中的 workflow"),
@@ -190,12 +241,35 @@ class GitlabService(ServiceTarget):
     program = "glab"
     token_variable = "GITLAB_TOKEN"
     scope_options = ("--repo", "-R", "--group", "-g")
-    value_options = ("--per-page", "-P", "--page", "-p", "--branch", "-b", "--scope", "-s", "--type", "-t")
+    value_options = (
+        "--per-page",
+        "-P",
+        "--page",
+        "-p",
+        "--branch",
+        "-b",
+        "--scope",
+        "-s",
+        "--type",
+        "-t",
+        "--pipeline-id",
+        "--output",
+        "-F",
+    )
     secret_options = ("--value", "-v")
     rules = (
         _r("variable list", L0, "列出 CI/CD 變數名稱"),
         _r("ci list", L0, "列出 pipeline"),
         _r("ci get", L0, "檢視 pipeline"),
+        _r(
+            "ci trace",
+            L0,
+            "讀取 job log（輸出經遮罩並截斷）",
+            max_positionals=1,
+            min_positionals=1,
+            missing_reason="glab ci trace 需指定 job，不指定會進互動選單",
+        ),
+        _r("schedule list", L0, "列出 pipeline 排程"),
         _r("ci run", L1, "觸發 pipeline，可重複執行"),
         _r("ci retry", L1, "重新執行 job"),
         _r("variable set", L2, "設定 CI/CD 變數", secret_setter=True),
