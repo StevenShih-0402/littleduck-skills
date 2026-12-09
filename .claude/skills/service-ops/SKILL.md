@@ -95,7 +95,7 @@ why = "Woodpecker 的部署 pipeline 需要 DEPLOY_KEY"
 
 ### 秘密只以名稱引用
 
-- 你**不讀、不問、不印、不寫**任何秘密值。秘密值由 user 放在 repo 外秘密目錄的 `services.env`（`NAME=value`），網關執行時才讀出、經 stdin 交給 CLI。
+- 你**不讀、不問、不印、不寫**任何秘密值。秘密值由 user 放在 repo 外秘密目錄的 `services.env`（`NAME=value`；多行金鑰用雙引號跨行），網關執行時才讀出、經 stdin 交給 CLI。`doctor`／`secret check`／`plan save` 回報 `services.env 第 N 行` 格式錯誤時，請 user 修正該行，不要嘗試讀檔或猜內容。
 - 步驟用 `stdin_secret = "<名稱>"` 引用；`command` 裡絕不出現值（`--body`、`--value <值>`、`-b` 等帶值的寫法會被拒收）。
 - `stdin_secret` 只能用在設定 secret／變數的指令（`gh secret set`、`glab variable set|update`、`woodpecker-cli repo secret add|update` 搭配 `--value @/dev/stdin`）。
 - `ldops secret check` 找不到需要的名稱時，**不要產生含字面值的步驟**：在回報中請 user 把 `<名稱>` 加進秘密目錄的 `services.env`，加好後再重新產出計畫。

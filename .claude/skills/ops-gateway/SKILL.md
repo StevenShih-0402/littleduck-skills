@@ -34,7 +34,7 @@ ldops <子指令> …                                   # 需自行把 bin/ 放�
 | 子指令 | 誰用 | 用途 |
 |--------|------|------|
 | `status <host-ops\|service-ops>` | 全部 | 回報是否啟用、可用與停用的目標；`--check` 只以結束碼回答（hook 使用） |
-| `doctor` | 全部 | 只檢查**已啟用**目標需要的條件：Python 版本、`ssh`／`hcloud`、服務的 CLI（`gh`／`glab`／`woodpecker-cli`，印出版本）、環境變數名稱是否已設、SSH 別名能否以 BatchMode 連上、秘密目錄在 repo 外且存在、`bypassPermissions` 與缺少 `ldops approve` ask 規則的警告 |
+| `doctor` | 全部 | 只檢查**已啟用**目標需要的條件：Python 版本、`ssh`／`hcloud`、服務的 CLI（`gh`／`glab`／`woodpecker-cli`，印出版本）、環境變數名稱是否已設、SSH 別名能否以 BatchMode 連上、秘密目錄在 repo 外且存在、`services.env` 能完整解析（格式錯誤時指出行號）、`bypassPermissions` 與缺少 `ldops approve` ask 規則的警告 |
 | `read <主機\|服務> -- <指令…>` | 維運 Agent | 只執行 **L0**。主機指令經 SSH 在 `app_dir` 執行，`docker compose` 會自動套用設定檔的 `compose_file`，並帶入 `compose_env` 的變數，`hcloud server describe` 在本機對設定的 server 執行。服務指令在本機執行，網關補上設定的 repo／zone（自帶就拒絕）；`cf` 由網關內建 client 處理 |
 | `env check <主機>` | 維運 Agent | 比對 repo 內 `env_template` 與主機 `env_file` 的**變數名稱**。主機端只回傳名稱，值不離開主機 |
 | `plan save <計畫檔>` | **主對話** | 收件檢查（見下方「計畫」），合格才存進狀態目錄並回傳 plan id；不合格整份拒收、列出所有問題 |
@@ -193,6 +193,14 @@ rollback = ["gh", "secret", "delete", "DEPLOY_KEY"]
 - 服務的範圍：`github`／`gitlab`／`woodpecker` 寫 `repo`（`owner/name`），`cloudflare` 寫 `zone`（網域）。
 - token 只寫環境變數名稱（`token_env`；`cloudflare` 必填，其餘可用 CLI 的登入狀態）。
 - 秘密值放在 `[secrets] path` 指的 repo 外目錄：每台主機一份 `<主機>.env`，外部服務共用一份 `services.env`。
+- `services.env` 的格式：每行 `NAME=value`（可加 `export `、`#` 註解）。多行值（例：金鑰）用**雙引號跨行**包起來，換行原樣保留；引號內外的反斜線都不轉義（字面 `\n` 就是兩個字元），值內不能含 `"`：
+
+  ```sh
+  MINISIGN_SECRET_KEY="untrusted comment: minisign encrypted secret key
+  RWQ…第二行…"
+  ```
+
+- `services.env` 有任何無法解析的內容（沒加引號的值換行後留下的續行、引號沒成對、結尾引號後還有註解以外的文字）時，**整份檔案不讀取**：`doctor`、`secret check`、`plan save` 與 `run` 都會失敗並指出行號（不顯示值），不會只讀一部分或把截斷的值送出。多行值的每一行也會在輸出中逐字遮罩。
 - `project` 決定狀態目錄名稱，只能用小寫英數與連字號。
 - 主機的 `compose_env`（選填）：`{ APP_IMAGE = "image.txt" }`，鍵是變數名稱，值是 `app_dir` 內的檔案，檔案內容就是變數值（例：CD 上傳的映像全名）。網關在主機上執行任何 `docker compose` 指令（`read`、計畫步驟、verify、rollback）時，先在主機端讀檔、export 後再執行，值不經過 Agent，也不出現在計畫與稽核紀錄（稽核只記 `APP_IMAGE=<image.txt>`）。檔案讀不到時指令不會執行。名稱不能像秘密，檔案必須在 `app_dir` 內、不在 `deny_paths`。雜湊綁的是「從哪個檔讀」而不是值，所以 Agent 只能**重建現行版本**；換版本請走 CD。
 - 主機的 `containers`（選填）：屬於這台主機（這個部署目錄）的容器名稱。設定後 `docker logs --tail N <容器>` 成為 L0，`docker inspect` 只限白名單內的容器；未設定時 `docker logs` 為 L2、`docker inspect` 照舊。設定檔 `health` 列出的指令不受白名單影響。
