@@ -32,8 +32,8 @@ curl -fsSL https://raw.githubusercontent.com/StevenShih-0402/littleduck-skills/m
 | `.claude/agents/replica.md` | Replica 的 Agent 定義範本（含 `<!-- littleduck-role: service-ops -->`） | 同名檔或同角色標記已存在就略過 |
 | `.claude/hooks/guard-ops.sh` | 限制 Gin 與 Replica 的 Bash 只能呼叫 `ldops` | 已存在就略過 |
 | `.claude/commands/ops.md` | `/ops` 總指揮：依目標派給 Gin 或 Replica，計畫 → 核准 → 執行 | 已存在就略過（升級見第 6 節） |
-| `.claude/settings.json` | 範例：`ldops approve` 一律跳出 Claude Code 原生權限提示、禁止改寫狀態目錄 | 已存在就略過（請手動合併，見第 4 節） |
-| `.claude/skills/ops-gateway/` | 網關 `bin/ldops`（Python 3.11 以上、只用標準庫） | 每次覆寫更新 |
+| `.claude/settings.json` | 範例：`ldops approve` 一律跳出 Claude Code 原生權限提示、禁止改寫狀態目錄、秘密防護（所有 Agent 都不能讀金鑰、不能直接 `ssh`） | 已存在就**自動合併**：只補缺少的規則與 hook 註冊，不刪改既有內容（見第 4 節） |
+| `.claude/skills/ops-gateway/` | 網關 `bin/ldops`（Python 3.11 以上、只用標準庫），以及全專案的秘密防護 hook `hooks/guard-secrets.sh` | 每次覆寫更新 |
 | `.claude/skills/host-ops/` | Gin 的流程步驟與 playbook（查問題、環境變數比對、強化檢查、一般部署、首次佈署、更新設定） | 每次覆寫更新 |
 | `.claude/skills/service-ops/` | Replica 的流程步驟與各服務的 reference（指令分級、網關補上的範圍、secret 寫法、計畫範例） | 每次覆寫更新 |
 | `ops/host-ops.example.toml` | 主機設定檔範例 | 已存在就略過 |
@@ -191,7 +191,9 @@ sequenceDiagram
 
 ### 第二道確認：原生權限提示
 
-`ldops approve` 只能由主對話呼叫，Gin 與 Replica 都被 hook 擋下。kit 的 `.claude/settings.json` 用 `permissions.ask` 讓每次 `approve` 都再跳一次 **Claude Code 自己的權限提示**，模型無法用自己的判斷取代。如果專案原本就有 `.claude/settings.json`，installer 不會覆寫，請把以下內容合併進去：
+`ldops approve` 只能由主對話呼叫，Gin 與 Replica 都被 hook 擋下。kit 的 `.claude/settings.json` 用 `permissions.ask` 讓每次 `approve` 都再跳一次 **Claude Code 自己的權限提示**，模型無法用自己的判斷取代。
+
+如果專案原本就有 `.claude/settings.json`，installer 會用 `python3` 把下面的規則**合併**進去：只補缺少的項目，不刪除、不重排既有內容，重跑結果相同。檔案不是合法 JSON 或找不到 `python3` 時，installer 不動檔案，提示你照下面的內容手動合併：
 
 ```json
 {
@@ -204,7 +206,25 @@ sequenceDiagram
     ],
     "deny": [
       "Write(~/.local/state/littleduck-ops/**)",
-      "Edit(~/.local/state/littleduck-ops/**)"
+      "Edit(~/.local/state/littleduck-ops/**)",
+      "Read(~/.ssh/**)",
+      "Edit(~/.ssh/**)",
+      "Write(~/.ssh/**)",
+      "Read(~/.config/littleduck/secrets/**)",
+      "Edit(~/.config/littleduck/secrets/**)",
+      "Write(~/.config/littleduck/secrets/**)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [{ "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/skills/ops-gateway/hooks/guard-secrets.sh" }]
+      },
+      {
+        "matcher": "Read|Grep|Glob|Edit|Write|NotebookEdit",
+        "hooks": [{ "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/skills/ops-gateway/hooks/guard-secrets.sh" }]
+      }
     ]
   }
 }
@@ -212,6 +232,21 @@ sequenceDiagram
 
 - **不要用 `bypassPermissions` 執行 Claude Code**：這個模式會跳過 ask 規則，核准提示就不會出現。`ldops doctor` 讀到這個設定、或缺少上面的 ask 規則時都會警告。
 - `deny` 擋的是用 Write／Edit 工具改寫狀態目錄（計畫與核准紀錄）。主對話仍然可以用 Bash 寫檔，所以核准紀錄的可信度最終建立在「主對話照 `/ops` 的流程走」與稽核紀錄上。每一筆核准都會留在 `audit.jsonl`。
+
+### 秘密防護：所有 Agent 都碰不到金鑰
+
+金鑰與秘密檔只該由網關讀取。上面的 `deny` 規則與 `guard-secrets.sh` 都寫在專案的 `settings.json`，所以**主對話與所有 Agent**（Gin、Replica，以及後端、前端、integrator 等開發 Agent）都受限制：
+
+| 工具 | 被拒絕的情況 |
+|------|-------------|
+| `Read`、`Grep`、`Glob`、`Edit`、`Write`、`NotebookEdit` | 路徑在 `~/.ssh/` 或 `~/.config/littleduck/secrets/` 底下、檔名是 `services.env`；`Grep`／`Glob` 以這些目錄的上層（例：`~`、`/`）為搜尋根目錄。會解析 symlink |
+| `Bash` | 直接執行 `ssh`、`scp`、`sftp`、`rsync`、`ssh-add`（含 `env`、`sudo`、`xargs`、`bash -c`、`$(…)` 等寫法）；指令文字提到 `~/.ssh`、`$HOME/.ssh`、秘密目錄或 `services.env` |
+
+- `ldops` 不受影響：網關在自己的程序裡呼叫 `ssh`，不經過 Claude Code 的工具。`git push` 這類由程式自己啟動 ssh 的指令也不受影響。
+- commit 訊息需要提到 `~/.ssh/` 這類路徑時會被擋，改用 `git commit -F <檔案>`。
+- 秘密目錄放在 `~/.config/littleduck/secrets/` 以外的地方時，預設規則保護不到，`ldops doctor` 會警告；請搬過去，或自行把該目錄加進 `permissions.deny`。
+- 找不到 `python3` 時 hook 一律拒絕（fail closed），因為無法判斷。網關本來就需要 Python 3.11 以上。
+- 這是工具層的防護，有極限，見第 7 節。
 
 ## 5. 分級與稽核
 
@@ -245,15 +280,25 @@ sequenceDiagram
 
 - `ops-gateway`、`host-ops` 兩個 skill 會更新成新版。
 - 新增 `.claude/commands/ops.md`；目標沒有 `.claude/settings.json` 時也會建立。
-- 以下三個檔案已存在就**不會被覆寫**，請手動處理：
+- 以下檔案已存在就**不會被覆寫**（`settings.json` 例外，見表）：
 
 | 檔案 | 要做的事 |
 |------|----------|
 | `.claude/agents/gin.md`（或改名後的檔案） | 照新版範本更新 description 與「開工先讀」「邊界」「結束時回報」三段：加入計畫模式／執行模式、不能核准。流程細節在 skill 裡，舊內文不改也能運作，但描述會過時 |
 | `.claude/hooks/guard-ops.sh` | 可直接換成新版。舊版也安全：它本來就放行 `run`、`plan show` 並拒絕 `approve`、`plan save`，只是不檢查 plan id 格式，這部分網關會再檢查 |
-| `.claude/settings.json` | 合併第 4 節的 `ask`／`deny` 規則 |
+| `.claude/settings.json` | 新版 installer 會自動合併；只有檔案不是合法 JSON 或沒有 `python3` 時，才需要手動合併第 4 節的規則 |
 
 另外，要用 `.env` 推送就需要在設定檔加上 `[secrets]`，並建立秘密目錄（第 3 節）。改完跑一次 `ldops doctor`。
+
+### 升級：秘密防護（所有 Agent 擋金鑰與直接 ssh）
+
+舊版只在 Gin、Replica 的 Bash 掛 `guard-ops.sh`：Gin 仍能用 `Read` 讀 `~/.ssh/` 下的金鑰，主對話與開發 Agent 也能直接 `ssh`、`scp`。重跑 `install.sh agent-team-ops`：
+
+- `ops-gateway` 會帶進 `hooks/guard-secrets.sh`。
+- `.claude/settings.json` 會自動合併秘密目錄的 `deny` 規則與 hook 註冊，輸出 `已合併：.claude/settings.json`。合併失敗時照第 4 節手動合併。
+- `guard-ops.sh` 與 Agent 定義不用改，新 hook 疊在它們之上。
+- 跑一次 `ldops doctor`：還缺防護、秘密目錄不在預設位置、維運金鑰沒有 passphrase 時都會警告（不影響結束碼）。
+- 重新開啟 Claude Code，新的 hook 才會生效。
 
 ### 升級網關：compose 變數、容器白名單、額外遮罩
 
@@ -303,7 +348,16 @@ sequenceDiagram
 
 網關只能限制 Agent 能下的指令。真正的權限邊界仍是帳號本身：
 
-- **維運專用 SSH 金鑰**：設 passphrase，交給 ssh-agent，與個人金鑰分開。
+- **維運專用 SSH 金鑰**：設 passphrase，交給 ssh-agent，與個人金鑰分開。第 4 節的秘密防護只擋得住明顯的寫法，例如用 `python3 -c` 拼字串讀檔、先寫腳本再執行就能繞過。所以要讓 Agent **拿不到金鑰本身**，靠的是金鑰檔加密：
+
+  ```sh
+  ssh-keygen -p -f ~/.ssh/ops_ed25519   # 加上 passphrase（已有就略過）
+  ssh-add ~/.ssh/ops_ed25519            # 開機後載入一次，之後 ldops 經 ssh-agent 連線
+  ```
+
+  這樣磁碟上的金鑰檔就算被讀走也無法使用。`ldops doctor` 會檢查 SSH 別名解析出的金鑰，沒有 passphrase 就警告。
+  - 剩下的風險：ssh-agent 的 socket 仍在 Agent 的環境裡，繞過 hook 的指令還是能**使用**金鑰連線（拿不到私鑰，但能登入）。這部分由下面的 deploy 帳號權限與稽核把關。
+  - 更強的隔離是讓金鑰由另一個 OS 帳號持有、網關以 `sudo -u` 執行，Agent 的帳號連 socket 都碰不到。代價是要設 sudoers、跨帳號的狀態目錄與專案權限，目前不採用；真的需要時再評估。
 - **非 root 的 deploy 帳號**：注意加入 `docker` 群組等同 root；要更嚴就改用 rootless Docker，或用 sudoers 只允許特定指令。
 - **SSH 限制**：只用金鑰登入、防火牆限制來源 IP、啟用 fail2ban。Gin 的「主機強化檢查」可以幫你確認這些設定。
 - **token 最小範圍**：Hetzner token 只給需要的專案；GitHub／GitLab／Cloudflare 的 token 只授權設定檔中的那個 repo 或 zone（建議權限見第 3 節）；各平台開 MFA。
@@ -314,7 +368,7 @@ sequenceDiagram
 ## 8. 停用與移除
 
 - 暫停：把 `ops/host-ops.toml` 或 `ops/service-ops.toml` 的 `enabled` 改成 `false`；只暫停某個服務就改該服務的 `enabled`。
-- 移除：刪除 `.claude/agents/gin.md`、`.claude/agents/replica.md`、`.claude/hooks/guard-ops.sh`、`.claude/commands/ops.md`、`ops/`，以及 `.claude/settings.json` 中的 `ldops` 規則。狀態目錄可以留著，裡面是稽核紀錄、計畫與核准紀錄（過期後自然無效）。
+- 移除：刪除 `.claude/agents/gin.md`、`.claude/agents/replica.md`、`.claude/hooks/guard-ops.sh`、`.claude/commands/ops.md`、`ops/`，以及 `.claude/settings.json` 中的 `ldops` 規則、秘密目錄的 `deny` 規則與 `guard-secrets.sh` 的 hook 註冊（`.claude/skills/ops-gateway/` 刪除後還留著註冊，每次工具呼叫都會出現 hook 找不到檔案的錯誤）。狀態目錄可以留著，裡面是稽核紀錄、計畫與核准紀錄（過期後自然無效）。
 
 ## 9. 與 `/ship-issue` 整合
 
