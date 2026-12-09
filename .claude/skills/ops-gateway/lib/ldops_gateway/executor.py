@@ -154,10 +154,17 @@ class StepRefused(Exception):
 
 
 def scrub(result: RunResult, secret: str | None) -> RunResult:
-    """把本次注入的秘密值從輸出逐字換成遮罩，之後的遮罩、稽核雜湊都只看到替換後的內容。"""
-    if not secret or secret not in result.output:
+    """把本次注入的秘密值從輸出逐字換成遮罩，之後的遮罩、稽核雜湊都只看到替換後的內容。
+    多行值先遮整段，再由長到短遮每個非空白行，避免 CLI 逐行回顯時漏遮。"""
+    if not secret:
         return result
-    return RunResult(result.exit_code, result.output.replace(secret, MASK), result.duration_ms)
+    pieces = [secret] + sorted({line.strip() for line in secret.splitlines() if line.strip()}, key=len, reverse=True)
+    output = result.output
+    for piece in pieces:
+        output = output.replace(piece, MASK)
+    if output == result.output:
+        return result
+    return RunResult(result.exit_code, output, result.duration_ms)
 
 
 STRATEGIES: dict[str, type[StepStrategy]] = {"exec": ExecStep, "put": PutStep, "env-push": EnvPushStep}
