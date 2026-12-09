@@ -525,6 +525,133 @@ def test_doctor_fails_when_secrets_dir_missing(env, write_config, monkeypatch, c
     assert "秘密目錄" in capsys.readouterr().out
 
 
+# ---------- doctor：秘密防護 ----------
+
+KIT_SETTINGS = {
+    "permissions": {
+        "ask": ["Bash(ldops approve:*)"],
+        "deny": ["Read(~/.ssh/**)", "Read(~/.config/littleduck/secrets/**)"],
+    },
+    "hooks": {
+        "PreToolUse": [
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": "guard-secrets.sh"}]},
+            {
+                "matcher": "Read|Grep|Glob|Edit|Write|NotebookEdit",
+                "hooks": [{"type": "command", "command": "guard-secrets.sh"}],
+            },
+        ]
+    },
+}
+
+
+def fake_ssh_with_identity(env, identity):
+    """假 ssh：-G 時印出指定的 identityfile，其餘（BatchMode 連線檢查）直接成功。"""
+    script = env["bin"] / "ssh"
+    script.write_text(
+        "#!/bin/sh\n"
+        f'if [ "$1" = "-G" ]; then printf \'hostname prod\\nidentityfile %s\\n\' {shlex.quote(str(identity))}; fi\n'
+        "exit 0\n"
+    )
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+
+
+def guarded_doctor(env, project, monkeypatch, settings=KIT_SETTINGS):
+    """其他條件都就緒、HOME 指向暫存目錄的 doctor 環境。"""
+    home = env["tmp"] / "home"
+    (home / ".ssh").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    ready_doctor(env, monkeypatch)
+    if settings is not None:
+        write_settings(project, settings)
+    return home
+
+
+def test_doctor_warns_when_secret_guard_not_registered(env, project, write_config, monkeypatch, capsys):
+    # Arrange：settings 只有 approve 的 ask 規則
+    write_config(BASIC_HOST_OPS)
+    guarded_doctor(env, project, monkeypatch, settings={"permissions": {"ask": ["Bash(ldops approve:*)"]}})
+    # Act
+    code = main(["doctor"])
+    # Assert
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "guard-secrets.sh" in out
+    assert "install.sh agent-team-ops" in out
+
+
+def test_doctor_accepts_secret_guard_in_local_settings(env, project, write_config, monkeypatch, capsys):
+    # Arrange：規則寫在 settings.local.json
+    write_config(BASIC_HOST_OPS)
+    guarded_doctor(env, project, monkeypatch, settings=None)
+    write_settings(project, KIT_SETTINGS, name="settings.local.json")
+    # Act
+    main(["doctor"])
+    # Assert
+    assert "guard-secrets.sh" not in capsys.readouterr().out
+
+
+def test_doctor_warns_when_secrets_dir_outside_protected_location(env, project, write_config, monkeypatch, capsys):
+    # Arrange：秘密目錄在 repo 外，但不在 ~/.config/littleduck/secrets/ 底下
+    secrets = env["tmp"] / "srv-secrets"
+    secrets.mkdir()
+    write_config(BASIC_HOST_OPS + f'\n[secrets]\nsource = "dir"\npath = "{secrets}"\n')
+    guarded_doctor(env, project, monkeypatch)
+    # Act
+    code = main(["doctor"])
+    # Assert
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "permissions.deny" in out
+    assert str(secrets) in out
+
+
+def test_doctor_accepts_secrets_dir_in_protected_location(env, project, write_config, monkeypatch, capsys):
+    # Arrange
+    home = env["tmp"] / "home"
+    secrets = home / ".config" / "littleduck" / "secrets" / "myapp"
+    secrets.mkdir(parents=True)
+    write_config(BASIC_HOST_OPS + f'\n[secrets]\nsource = "dir"\npath = "{secrets}"\n')
+    guarded_doctor(env, project, monkeypatch)
+    # Act
+    main(["doctor"])
+    # Assert
+    assert "permissions.deny" not in capsys.readouterr().out
+
+
+def test_doctor_warns_about_key_without_passphrase(env, project, write_config, monkeypatch, capsys):
+    # Arrange：ssh -G 解析出的金鑰可用空 passphrase 讀取
+    write_config(BASIC_HOST_OPS)
+    home = guarded_doctor(env, project, monkeypatch)
+    key = home / ".ssh" / "ops_ed25519"
+    key.write_text("-----BEGIN OPENSSH PRIVATE KEY-----\nSECRETKEYBODY\n")
+    fake_ssh_with_identity(env, key)
+    keygen_args = fake_program(env, "ssh-keygen", output="ssh-ed25519 AAAAPUBLIC", exit_code=0)
+    # Act
+    code = main(["doctor"])
+    # Assert
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "passphrase" in out
+    assert str(key) in out
+    assert "SECRETKEYBODY" not in out
+    assert "AAAAPUBLIC" not in out
+    assert "-P" in keygen_args.read_text()
+
+
+def test_doctor_accepts_key_with_passphrase(env, project, write_config, monkeypatch, capsys):
+    # Arrange：空 passphrase 讀不出來（ssh-keygen 失敗）；不存在的預設金鑰不檢查
+    write_config(BASIC_HOST_OPS)
+    home = guarded_doctor(env, project, monkeypatch)
+    key = home / ".ssh" / "ops_ed25519"
+    key.write_text("encrypted")
+    fake_ssh_with_identity(env, key)
+    fake_program(env, "ssh-keygen", exit_code=1)
+    # Act
+    main(["doctor"])
+    # Assert
+    assert "passphrase" not in capsys.readouterr().out
+
+
 # ---------- 未知子指令 ----------
 
 
