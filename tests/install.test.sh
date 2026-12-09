@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # tests/install.test.sh
-# install.sh 的 agent-team kit 選項測試：舊選項報錯、兩種 kit 各裝自己的骨架、角色 skill 與重跑行為。
+# install.sh 的 agent-team kit 選項測試：舊選項報錯、兩種 kit 各裝自己的骨架、角色 skill、重跑行為，以及維運 kit 合併 settings.json 後的秘密防護。
 #
 # 執行：bash tests/install.test.sh
 # 每個 test_* 在獨立的暫存目錄執行，以本地 clone 模式呼叫 install.sh，不連網。
@@ -280,6 +280,7 @@ test_ops_kit_alone_installs_scaffold_and_gateway() {
     done
     [[ -x "${TARGET}/.claude/skills/ops-gateway/bin/ldops" ]] || fail "ldops 應可執行"
     [[ -x "${TARGET}/.claude/hooks/guard-ops.sh" ]] || fail "guard-ops.sh 應可執行"
+    [[ -x "${TARGET}/.claude/skills/ops-gateway/hooks/guard-secrets.sh" ]] || fail "guard-secrets.sh 應可執行"
     assert_no_file "${TARGET}/CLAUDE.md" "不應建立 CLAUDE.md"
     assert_no_file "${TARGET}/ops/host-ops.toml" "不應建立正式設定檔"
     assert_no_file "${TARGET}/ops/service-ops.toml" "不應建立服務的正式設定檔"
@@ -368,7 +369,48 @@ test_renamed_gin_is_not_duplicated() {
     assert_contains "${OUT}" "已有角色 host-ops 的 Agent 定義" "回報角色已定義"
 }
 
-test_ops_kit_keeps_existing_settings_json() {
+# 上一版維運 kit 的 settings.json（只有 approve 的 ask 與狀態目錄的 deny，沒有秘密防護）
+OLD_OPS_SETTINGS='{
+  "permissions": {
+    "ask": ["Bash(ldops approve:*)"],
+    "deny": ["Write(~/.local/state/littleduck-ops/**)", "Edit(~/.local/state/littleduck-ops/**)"]
+  }
+}'
+
+# settings_query <python 運算式>：以 python3 讀目標 settings.json（變數 d），印出運算式結果
+settings_query() {
+    python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' \
+        "${TARGET}/.claude/settings.json" "$1"
+}
+
+# run_registered_hook <工具名稱> <tool_input JSON>：執行目標 settings.json 中 matcher 涵蓋該工具的每個 hook 指令，
+# 以 CLAUDE_PROJECT_DIR 指向目標、HOME 指向沙箱家目錄；結果放在 HOOK_CODE（任一拒絕即為 2；沒有註冊為 -1）
+run_registered_hook() {
+    local tool="$1" input="$2" payload commands cmd code
+    mkdir -p "${WORK}/home/.ssh"
+    printf 'PRIVATE\n' >"${WORK}/home/.ssh/ops_ed25519"
+    payload="$(python3 -c 'import json,sys; print(json.dumps({"tool_name":sys.argv[1],"tool_input":json.loads(sys.argv[2]),"cwd":sys.argv[3]}))' \
+        "${tool}" "${input}" "${TARGET}")"
+    commands="$(python3 -c '
+import json, sys
+data = json.load(open(sys.argv[1]))
+for group in (data.get("hooks") or {}).get("PreToolUse") or []:
+    if sys.argv[2] in (group.get("matcher") or "").split("|"):
+        for hook in group.get("hooks") or []:
+            print(hook.get("command", ""))
+' "${TARGET}/.claude/settings.json" "${tool}")"
+    HOOK_CODE=-1
+    while IFS= read -r cmd; do
+        [[ -n "${cmd}" ]] || continue
+        (cd "${TARGET}" && printf '%s' "${payload}" | CLAUDE_PROJECT_DIR="${TARGET}" HOME="${WORK}/home" bash -c "${cmd}" >/dev/null 2>&1)
+        code=$?
+        if [[ "${HOOK_CODE}" == -1 || "${code}" != 0 ]]; then
+            HOOK_CODE="${code}"
+        fi
+    done <<<"${commands}"
+}
+
+test_ops_kit_merges_existing_settings_json() {
     # Arrange：專案已有自己的 settings.json
     mkdir -p "${TARGET}/.claude"
     printf '{"permissions":{"allow":["Bash(npm test)"]}}\n' >"${TARGET}/.claude/settings.json"
@@ -376,9 +418,87 @@ test_ops_kit_keeps_existing_settings_json() {
     run_install agent-team-ops "${TARGET}"
     # Assert
     assert_eq "${CODE}" 0 "結束碼"
-    assert_eq "$(cat "${TARGET}/.claude/settings.json")" '{"permissions":{"allow":["Bash(npm test)"]}}' "不覆寫既有設定"
-    assert_contains "${OUT}" "略過（已存在）：.claude/settings.json" "回報略過"
+    assert_eq "$(settings_query 'd["permissions"]["allow"]')" "['Bash(npm test)']" "保留既有規則"
+    assert_eq "$(settings_query '"Read(~/.ssh/**)" in d["permissions"]["deny"]')" "True" "補進金鑰目錄的 deny"
+    assert_eq "$(settings_query '"Bash(ldops approve:*)" in d["permissions"]["ask"]')" "True" "補進 approve 的 ask"
+    assert_contains "${OUT}" "已合併：.claude/settings.json" "回報合併"
+    run_registered_hook Bash '{"command":"scp a prod:/tmp/"}'
+    assert_eq "${HOOK_CODE}" 2 "合併後的 hook 擋下 scp"
     assert_file "${TARGET}/.claude/commands/ops.md" "仍建立 /ops"
+}
+
+test_ops_kit_settings_merge_is_idempotent() {
+    # Arrange：既有設定，先裝一次
+    mkdir -p "${TARGET}/.claude"
+    printf '%s\n' "${OLD_OPS_SETTINGS}" >"${TARGET}/.claude/settings.json"
+    run_install agent-team-ops "${TARGET}"
+    local first
+    first="$(cat "${TARGET}/.claude/settings.json")"
+    # Act
+    run_install agent-team-ops "${TARGET}"
+    # Assert
+    assert_eq "${CODE}" 0 "結束碼"
+    assert_eq "$(cat "${TARGET}/.claude/settings.json")" "${first}" "重跑內容完全相同"
+    assert_eq "$(settings_query 'd["permissions"]["ask"].count("Bash(ldops approve:*)")')" "1" "ask 規則不重複"
+    assert_eq "$(settings_query 'len(d["hooks"]["PreToolUse"])')" "2" "hook 註冊不重複"
+}
+
+test_ops_kit_leaves_malformed_settings_alone() {
+    # Arrange：settings.json 不是合法 JSON
+    mkdir -p "${TARGET}/.claude"
+    printf '{"permissions": \n' >"${TARGET}/.claude/settings.json"
+    # Act
+    run_install agent-team-ops "${TARGET}"
+    # Assert
+    assert_eq "${CODE}" 0 "結束碼"
+    assert_eq "$(cat "${TARGET}/.claude/settings.json")" '{"permissions": ' "不動既有檔案"
+    assert_contains "${OUT}" "請手動合併" "提示手動合併"
+    assert_file "${TARGET}/.claude/skills/ops-gateway/SKILL.md" "其餘照常安裝"
+}
+
+test_ops_kit_without_python_leaves_settings_alone() {
+    # Arrange：PATH 沒有 python3，只留 installer 用到的工具
+    mkdir -p "${TARGET}/.claude" "${WORK}/bin"
+    printf '%s\n' "${OLD_OPS_SETTINGS}" >"${TARGET}/.claude/settings.json"
+    local tool
+    for tool in sh dirname readlink find sed sort mkdir cp rm mktemp head tr cat rsync; do
+        if command -v "${tool}" >/dev/null 2>&1; then
+            ln -s "$(command -v "${tool}")" "${WORK}/bin/${tool}"
+        fi
+    done
+    # Act
+    OUT="$(PATH="${WORK}/bin" sh "${INSTALL}" agent-team-ops "${TARGET}" 2>&1)"
+    CODE=$?
+    # Assert
+    assert_eq "${CODE}" 0 "結束碼"
+    assert_eq "$(cat "${TARGET}/.claude/settings.json")" "${OLD_OPS_SETTINGS}" "不動既有檔案"
+    assert_contains "${OUT}" "請手動合併" "提示手動合併"
+}
+
+test_reinstall_over_previous_ops_install_blocks_ssh_and_key_reads() {
+    # Arrange：上一版維運 kit 的安裝（settings.json 沒有秘密防護）
+    run_install agent-team-ops "${TARGET}"
+    printf '%s\n' "${OLD_OPS_SETTINGS}" >"${TARGET}/.claude/settings.json"
+    printf 'enabled = true\nproject = "myapp"\n[hosts.production]\nenabled = true\nssh = "prod-app"\napp_dir = "/srv/myapp"\n' \
+        >"${TARGET}/ops/host-ops.toml"
+    # Act
+    run_install agent-team-ops "${TARGET}"
+    # Assert：專案層級 hook 對維運 Agent 與開發 Agent 一體適用
+    assert_eq "${CODE}" 0 "結束碼"
+    run_registered_hook Read '{"file_path":"~/.ssh/ops_ed25519"}'
+    assert_eq "${HOOK_CODE}" 2 "讀 ~/.ssh/ 下的金鑰被拒"
+    run_registered_hook Grep '{"pattern":"PRIVATE","path":"~/.ssh"}'
+    assert_eq "${HOOK_CODE}" 2 "Grep ~/.ssh/ 被拒"
+    run_registered_hook Bash '{"command":"ssh prod-app uptime"}'
+    assert_eq "${HOOK_CODE}" 2 "開發 Agent 下 ssh 被拒"
+    run_registered_hook Bash '{"command":"scp a prod-app:/tmp/"}'
+    assert_eq "${HOOK_CODE}" 2 "開發 Agent 下 scp 被拒"
+    run_registered_hook Bash '{"command":".claude/skills/ops-gateway/bin/ldops status host-ops"}'
+    assert_eq "${HOOK_CODE}" 0 "ldops 照常可用"
+    # 維運 Agent 的 Bash 另外還有 guard-ops.sh：直接 ssh 一樣被拒
+    printf '{"tool_name":"Bash","tool_input":{"command":"ssh prod-app"}}' \
+        | env -u CLAUDE_PROJECT_DIR bash "${TARGET}/.claude/hooks/guard-ops.sh" host-ops >/dev/null 2>&1
+    assert_eq "$?" 2 "Gin 的 guard-ops.sh 擋下 ssh"
 }
 
 test_ops_kit_rerun_updates_gateway_but_keeps_hook() {

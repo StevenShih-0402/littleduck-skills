@@ -1,10 +1,11 @@
 # .claude/skills/ops-gateway/lib/ldops_gateway/commands/doctor.py
-# ldops doctor：只檢查已啟用角色與目標需要的條件（Python 版本、主機的 SSH／hcloud、服務的 CLI 與 token 變數、秘密目錄與 services.env 格式、權限模式與核准提示），一項一行。
+# ldops doctor：只檢查已啟用角色與目標需要的條件（Python 版本、主機的 SSH／hcloud、服務的 CLI 與 token 變數、秘密目錄與 services.env 格式、權限模式、核准提示與秘密防護），一項一行。
 import json
 import os
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 from ..config import ROLES, ConfigError, ConfigNotFound, RoleConfig, load_role_config
 from ..runners import SshRunner
@@ -12,6 +13,9 @@ from ..secret_store import SecretStore, SecretStoreError
 from ..services import SERVICE_PROGRAMS
 from ..tiers import Tier
 from .base import Command
+
+GUARD_HOOK = "guard-secrets.sh"
+PROTECTED_DENY_RULES = ("Read(~/.ssh/**)", "Read(~/.config/littleduck/secrets/**)")
 
 
 class DoctorCommand(Command):
@@ -27,6 +31,7 @@ class DoctorCommand(Command):
         self._warn_bypass_permissions(settings)
         if self._approval_role_enabled:
             self._warn_missing_approve_prompt(settings)
+            self._warn_missing_secret_guard(settings)
         return 1 if self._failed else 0
 
     def _check_role(self, role: str) -> None:
@@ -72,6 +77,7 @@ class DoctorCommand(Command):
         has_ssh = shutil.which("ssh") is not None
         self._check(has_ssh, f"{host.name}：找得到 ssh 指令")
         if has_ssh:
+            self._warn_key_without_passphrase(host)
             argv = ["true"]
             result = SshRunner(host.ssh, host.app_dir, timeout=20, connect_timeout=5).run(argv)
             self.ctx.audit(
@@ -108,6 +114,13 @@ class DoctorCommand(Command):
         if not outside:
             return
         self._check(secrets.path.is_dir(), f"秘密目錄 {secrets.path} 存在")
+        protected = Path(os.path.expanduser("~/.config/littleduck/secrets")).resolve()
+        if not secrets.path.resolve().is_relative_to(protected):
+            self.print(
+                f"! 警告：秘密目錄 {secrets.path} 不在 ~/.config/littleduck/secrets/ 底下，"
+                "kit 預設的 permissions.deny 與秘密防護 hook 保護不到它；"
+                f"請搬到該目錄下，或自行把 Read({secrets.path}/**) 加進 permissions.deny"
+            )
         for path in files:
             if not path.is_file():
                 self.print(f"· 尚未建立 {path}")
@@ -156,6 +169,50 @@ class DoctorCommand(Command):
             "核准時不會跳出 Claude Code 的原生權限提示；請合併 kit 的 settings.json 範例（見 docs/ops-agents.md）"
         )
 
+    def _warn_missing_secret_guard(self, settings: dict[str, dict]) -> None:
+        """settings 沒有註冊秘密防護 hook（Bash 與 Read 都要有）或缺 deny 規則時警告：Agent 仍能讀金鑰、直接 ssh。"""
+        covered: set[str] = set()
+        deny: set[str] = set()
+        for data in settings.values():
+            deny.update(r for r in (data.get("permissions") or {}).get("deny") or [] if isinstance(r, str))
+            for group in (data.get("hooks") or {}).get("PreToolUse") or []:
+                if not isinstance(group, dict):
+                    continue
+                commands = [h.get("command") or "" for h in group.get("hooks") or [] if isinstance(h, dict)]
+                if any(GUARD_HOOK in c for c in commands):
+                    covered.update((group.get("matcher") or "").split("|"))
+        missing_hook = not {"Bash", "Read"} <= covered
+        missing_deny = [r for r in PROTECTED_DENY_RULES if r not in deny]
+        if missing_hook or missing_deny:
+            detail = f"{GUARD_HOOK} 未註冊為 Bash 與 Read 的 PreToolUse hook" if missing_hook else ""
+            if missing_deny:
+                detail += ("；" if detail else "") + "permissions.deny 缺少 " + "、".join(missing_deny)
+            self.print(
+                f"! 警告：.claude/settings.json 沒有完整的秘密防護（{detail}），"
+                "Agent 能讀 ~/.ssh/ 並直接執行 ssh；請重跑 install.sh agent-team-ops 合併 kit 規則（見 docs/ops-agents.md）"
+            )
+
+    def _warn_key_without_passphrase(self, host) -> None:
+        """SSH 別名解析出的金鑰檔若能以空 passphrase 讀取就警告；只看結束碼，不印任何金鑰內容。"""
+        if shutil.which("ssh-keygen") is None:
+            return
+        for key in _identity_files(host.ssh):
+            try:
+                completed = subprocess.run(
+                    ["ssh-keygen", "-y", "-P", "", "-f", str(key)],
+                    capture_output=True,
+                    timeout=10,
+                    check=False,
+                    stdin=subprocess.DEVNULL,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            if completed.returncode == 0:
+                self.print(
+                    f"! 警告：{host.name}：金鑰 {key} 沒有設定 passphrase，讀得到這個檔案就能登入主機；"
+                    "建議 ssh-keygen -p 加上 passphrase，再以 ssh-add 交給 ssh-agent（見 docs/ops-agents.md 第 7 節）"
+                )
+
     def _check(self, ok: bool, text: str) -> None:
         self.print(f"{'✓' if ok else '✗'} {text}")
         if not ok:
@@ -172,3 +229,21 @@ def _version(path: str) -> str:
         return ""
     lines = (completed.stdout or completed.stderr).strip().splitlines()
     return lines[0] if lines else ""
+
+
+def _identity_files(alias: str) -> list[Path]:
+    """`ssh -G <alias>` 解析出且實際存在的 identityfile。"""
+    try:
+        completed = subprocess.run(
+            ["ssh", "-G", alias], capture_output=True, text=True, timeout=10, check=False, stdin=subprocess.DEVNULL
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    files = []
+    for line in completed.stdout.splitlines():
+        key, _, value = line.partition(" ")
+        if key.lower() == "identityfile" and value:
+            path = Path(os.path.expanduser(value.strip()))
+            if path.is_file() and path not in files:
+                files.append(path)
+    return files

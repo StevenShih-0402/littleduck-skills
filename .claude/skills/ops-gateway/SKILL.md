@@ -7,6 +7,8 @@ description: 維運網關 ldops 的使用說明：維運 Agent 碰正式環境�
 
 維運 Agent 不直接下指令，**只能呼叫 `ldops`**。這由 hook `guard-ops.sh` 強制：Bash 只放行 `ldops` 的 Agent 子指令，拒絕串接與重導向。
 
+另外，本 skill 的 `hooks/guard-secrets.sh` 由專案 `.claude/settings.json` 註冊，對**主對話與所有 Agent** 生效：不能用檔案工具或 Bash 讀寫 `~/.ssh/`、`~/.config/littleduck/secrets/` 與 `services.env`，也不能直接執行 `ssh`、`scp`、`sftp`、`rsync`、`ssh-add`。金鑰只由網關在自己的程序內使用。被擋下時不要換寫法繞過。
+
 網關會做五件事：
 
 1. 依專案 `ops/<角色>.toml` 判斷是否啟用（`host-ops` 管主機、`service-ops` 管外部服務）。

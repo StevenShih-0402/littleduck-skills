@@ -34,7 +34,7 @@ hooks:
 - **你不能核准**：`ldops approve`、`ldops plan save` 只有主對話能用。
 - 計畫模式只觀察。需要變更時，產出可直接 `plan save` 的計畫 TOML（頂層 `role = "service-ops"`），不要執行變更。
 - 執行模式只用 `ldops plan show`、`ldops run`。被拒絕或失敗就停下回報，不要換寫法重試，也不要自己補步驟。
-- **秘密只談名稱**：不讀、不問、不印、不寫任何秘密值；步驟以 `stdin_secret` 引用 `services.env` 的名稱。名稱不存在時請 user 自行加入。
+- **秘密只談名稱**：不讀、不問、不印、不寫任何秘密值；步驟以 `stdin_secret` 引用 `services.env` 的名稱。名稱不存在時請 user 自行加入。`services.env` 與秘密目錄會被全專案的秘密防護擋下，不要嘗試讀取。
 - 不自帶 repo 或 zone：範圍由 `ops/service-ops.toml` 決定，網關會補上。
 - 不修改程式碼、workflow 檔、CI 設定與 `ops/` 設定：需要改時回報主對話，退回開發 Agent 在 PR 裡改。
 

@@ -23,7 +23,7 @@
   - **fullstack**：一個 repo 同時有前後端（例：`backend/`、`frontend/`）。五個角色（architect、後端、前端、integrator、reviewer），一份 worktree、一份變更目錄、一個 PR；後端與前端 Agent 依序派工，寫入範圍 hook 依子目錄限制
   - **single-side**：一個 repo 只有一端、只用一個開發 Agent（四個角色）
   - 兩者共用：`/ship-issue` 從提案一路自動做到合併（PR 前兩項檢查、PR 中四項檢查、模擬合併隊列，只有高風險時停下等你回覆「合併」；另外裝了 `agent-team-ops` 時，會在開 PR 前與合併後自動派 Replica／Gin 處理 `[OPS]` 維運任務，只在核准維運步驟時停下）、`handoff.md`／`review.md` 範本、寫入範圍限制 hook；只在選對應選項時安裝
-- `agent-team-ops/` — 選用的維運 Agent 骨架：正式環境主機操作 Agent（Gin）與外部服務操作 Agent（Replica）、限制其 Bash 只能呼叫 `ldops` 的 hook、`/ops` 總指揮指令、核准提示的 settings 範例、設定檔範例與導入文件；裝了也要建立 `ops/host-ops.toml` 或 `ops/service-ops.toml` 並設 `enabled = true` 才啟用（見下方「維運 Agent（選用）」）
+- `agent-team-ops/` — 選用的維運 Agent 骨架：正式環境主機操作 Agent（Gin）與外部服務操作 Agent（Replica）、限制其 Bash 只能呼叫 `ldops` 的 hook、`/ops` 總指揮指令、核准提示與秘密防護的 settings 範例、設定檔範例與導入文件；裝了也要建立 `ops/host-ops.toml` 或 `ops/service-ops.toml` 並設 `enabled = true` 才啟用（見下方「維運 Agent（選用）」）
 
 ## 安裝 / 更新到其他專案
 
@@ -100,7 +100,7 @@ rm littleduck-install.sh
 | `all` | 除 agent-team kit 外的全部 `.claude/skills/`、`.claude/commands/`、`linear/`、`spec-sync/` |
 | `agent-team-fullstack` | 骨架：`CLAUDE.md`（含「## agent-team 設定」，`結構: fullstack`）、`.claude/agents/` 五個角色（architect、後端、前端、integrator、reviewer；預設名稱 hyuse／chika／yuma／osamu／shiori）、`.claude/commands/ship-issue.md`、`.claude/hooks/guard-write-scope.sh`（依子目錄限制開發 Agent）、`docs/multi-agent-workflow.md`、`openspec/handoff-template.md`、`openspec/review-template.md`；再加上角色 skill `issue-architect`、`issue-integrator`、`backend-processor`、`frontend-processor`、`custom-review` 與它們的相依（issue 流程、`openspec-*`、`draw-mermaid`、`opsx` 指令、`linear/`、`spec-sync/`） |
 | `agent-team-single-side` | 同上，但骨架只有四個角色（一個開發 Agent），`CLAUDE.md` 宣告 `結構: single-side` 與「端」（`backend` 或 `frontend`），開發 Agent 依「端」走對應的 processor skill |
-| `agent-team-ops` | 選用的維運骨架：`.claude/agents/gin.md`（正式環境主機操作，帶角色標記 `host-ops`）、`.claude/agents/replica.md`（外部服務操作，帶角色標記 `service-ops`）、`.claude/hooks/guard-ops.sh`（Bash 只能呼叫 `ldops`）、`.claude/commands/ops.md`（`/ops`）、`.claude/settings.json`（`ldops approve` 一律跳原生權限提示；已存在不覆寫）、`ops/host-ops.example.toml`、`ops/service-ops.example.toml`、`docs/ops-agents.md`；再加上 `ops-gateway`、`host-ops` 與 `service-ops` skill。不建立 `CLAUDE.md`，也不建立正式設定檔，要自己複製範例並設 `enabled = true` 才啟用 |
+| `agent-team-ops` | 選用的維運骨架：`.claude/agents/gin.md`（正式環境主機操作，帶角色標記 `host-ops`）、`.claude/agents/replica.md`（外部服務操作，帶角色標記 `service-ops`）、`.claude/hooks/guard-ops.sh`（Bash 只能呼叫 `ldops`）、`.claude/commands/ops.md`（`/ops`）、`.claude/settings.json`（`ldops approve` 一律跳原生權限提示，加上秘密防護：所有 Agent 都不能讀 `~/.ssh/` 與秘密目錄、不能直接 `ssh`；已存在時以 `python3` 只補缺少的規則，不刪改既有內容）、`ops/host-ops.example.toml`、`ops/service-ops.example.toml`、`docs/ops-agents.md`；再加上 `ops-gateway`、`host-ops` 與 `service-ops` skill。不建立 `CLAUDE.md`，也不建立正式設定檔，要自己複製範例並設 `enabled = true` 才啟用 |
 | ~~`agent-team`~~ | 已移除（前後端分兩個 repo 的版本不再維護）；選它會報錯並指引改用上面兩個 |
 
 skill 的相依寫在 repo 根目錄的 `install.deps`；新增 skill 時若它會呼叫其他 skill、指令或模板，記得在這裡補上。
@@ -178,7 +178,8 @@ source /path/to/littleduck-skills/completions/install.bash
 
 安全設計：
 
-- Agent 的 Bash 只能呼叫 `ldops`（hook 擋下 `ssh`、`gh`、串接、重導向）。
+- 維運 Agent 的 Bash 只能呼叫 `ldops`（hook 擋下 `ssh`、`gh`、串接、重導向）。
+- 秘密防護對主對話與所有 Agent 生效：不能讀寫 `~/.ssh/`、秘密目錄與 `services.env`，也不能直接 `ssh`、`scp`、`sftp`、`rsync`；只有 `ldops` 能用金鑰。hook 擋不住刻意混淆的寫法，金鑰請設 passphrase 並交給 ssh-agent（見 `docs/ops-agents.md` 第 7 節）。
 - 外部服務的 repo／zone 由網關依設定補上，Agent 自帶範圍就拒絕；secret 只以名稱引用，值經 stdin 送出，不進 argv、輸出、計畫與稽核紀錄。
 - 網關重新分級，比對不到規則的一律算 L2。
 - 輸出遮罩密碼、token、私鑰、Email。
@@ -190,7 +191,8 @@ source /path/to/littleduck-skills/completions/install.bash
 ```bash
 uvx pytest tests/ops-gateway                 # 網關測試（需要 uv；或用已安裝的 pytest）
 bash tests/agent-team-ops/guard-ops.test.sh  # Bash 限制 hook 測試
-bash tests/agent-team-ops/settings.test.sh   # settings 範例（核准提示）測試
+bash tests/agent-team-ops/settings.test.sh   # settings 範例（核准提示、秘密防護）測試
+bash tests/agent-team-ops/guard-secrets.test.sh  # 秘密防護 hook 測試
 ```
 
 ## Remote Control（手機監看）
