@@ -1,5 +1,5 @@
 # .claude/skills/ops-gateway/lib/ldops_gateway/commands/doctor.py
-# ldops doctor：只檢查已啟用角色與目標需要的條件（Python 版本、主機的 SSH／hcloud、服務的 CLI 與 token 變數、秘密目錄、權限模式與核准提示），一項一行。
+# ldops doctor：只檢查已啟用角色與目標需要的條件（Python 版本、主機的 SSH／hcloud、服務的 CLI 與 token 變數、秘密目錄與 services.env 格式、權限模式與核准提示），一項一行。
 import json
 import os
 import shutil
@@ -8,6 +8,7 @@ import sys
 
 from ..config import ROLES, ConfigError, ConfigNotFound, RoleConfig, load_role_config
 from ..runners import SshRunner
+from ..secret_store import SecretStore, SecretStoreError
 from ..services import SERVICE_PROGRAMS
 from ..tiers import Tier
 from .base import Command
@@ -95,7 +96,8 @@ class DoctorCommand(Command):
             self._check(token_set, f"{host.name}：環境變數 {host.hetzner.token_env} {state}")
 
     def _check_secrets(self, config: RoleConfig, files) -> None:
-        """秘密目錄必須在 repo 外且存在；秘密檔（主機的 <主機>.env、服務的 services.env）權限寬於 600 時警告（只看權限，不讀內容）。"""
+        """秘密目錄必須在 repo 外且存在；秘密檔（主機的 <主機>.env、服務的 services.env）權限寬於 600 時警告；
+        services.env 另外檢查能否完整解析（只印名稱數量與行號，不印任何值）。"""
         secrets = config.secrets
         if secrets is None:
             usage = "env-push" if config.role == "host-ops" else "stdin_secret 與 secret check"
@@ -109,8 +111,19 @@ class DoctorCommand(Command):
         for path in files:
             if not path.is_file():
                 self.print(f"· 尚未建立 {path}")
-            elif path.stat().st_mode & 0o077:
-                self.print(f"! 警告：{path} 的權限寬於 600，建議 chmod 600")
+            else:
+                if path.stat().st_mode & 0o077:
+                    self.print(f"! 警告：{path} 的權限寬於 600，建議 chmod 600")
+                if config.role != "host-ops":
+                    self._check_services_env(path)
+
+    def _check_services_env(self, path) -> None:
+        try:
+            count = len(SecretStore(path).names())
+        except SecretStoreError as exc:
+            self._check(False, str(exc))
+            return
+        self._check(True, f"{path.name} 格式正確（{count} 個名稱）")
 
     def _load_settings(self) -> dict[str, dict]:
         settings = {}
