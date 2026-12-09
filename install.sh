@@ -10,7 +10,8 @@
 #                           加上 install.deps 該列宣告的角色 skill 及其相依（每次覆寫更新）
 #   agent-team-single-side  多 Agent 流程骨架：一個 repo 只有一端、一個開發 Agent（同上）
 #   agent-team-ops          選用的維運 Agent 骨架（Gin、Replica、Bash 限制 hook、/ops 指令、settings 範例、設定檔範例），加上網關、host-ops 與 service-ops skill；
-#                           可單獨安裝或疊在上面兩種 kit 之上，未標記角色的舊 Agent 定義不影響它
+#                           可單獨安裝或疊在上面兩種 kit 之上，未標記角色的舊 Agent 定義不影響它。
+#                           例外：目標已有 .claude/settings.json 時不略過，以 python3 補進 kit 的權限規則與秘密防護 hook（只增不刪）
 # 舊選項 agent-team（前後端分兩個 repo）已移除，選它會報錯並指引改用上面兩個。
 # 除 agent-team kit 外，目標專案沒有 CLAUDE.md 時會一併建立通用開發習慣的 CLAUDE.md（已存在則不覆寫）。
 #
@@ -292,6 +293,89 @@ agent_skip_reason() {
   fi
 }
 
+# merge_settings <kit 的 settings.json> <目標的 settings.json>：把 kit 的 permissions 規則與 hooks 註冊補進目標既有的 settings.json。
+# 只新增目標沒有的項目，不刪除、不重排既有內容；已全部具備就不改寫檔案（重跑結果相同）。
+# 目標不是合法 JSON 物件、結構不符或沒有 python3 時不動檔案、提示手動合併，回傳 1（呼叫端計為略過）。
+merge_settings() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "  略過（找不到 python3，無法自動合併）：.claude/settings.json，請手動合併 kit 的規則（見 docs/ops-agents.md）"
+    return 1
+  fi
+  merge_result=$(python3 - "$1" "$2" <<'PY'
+import json
+import sys
+
+kit_path, target_path = sys.argv[1:3]
+try:
+    with open(target_path, encoding="utf-8") as f:
+        data = json.load(f)
+except (OSError, ValueError):
+    print("invalid")
+    sys.exit(0)
+with open(kit_path, encoding="utf-8") as f:
+    kit = json.load(f)
+
+
+def ensure(container, key, kind):
+    """取出 container[key]，不存在就建立；型別不符時中止，不動檔案。"""
+    if not isinstance(container, dict):
+        raise TypeError(key)
+    if key not in container:
+        container[key] = kind()
+    if not isinstance(container[key], kind):
+        raise TypeError(key)
+    return container[key]
+
+
+added = 0
+try:
+    for key, rules in (kit.get("permissions") or {}).items():
+        if not isinstance(rules, list):
+            continue
+        existing = ensure(ensure(data, "permissions", dict), key, list)
+        for rule in rules:
+            if rule not in existing:
+                existing.append(rule)
+                added += 1
+    for event, kit_groups in (kit.get("hooks") or {}).items():
+        groups = ensure(ensure(data, "hooks", dict), event, list)
+        for kit_group in kit_groups:
+            group = next((g for g in groups if isinstance(g, dict) and g.get("matcher") == kit_group.get("matcher")), None)
+            if group is None:
+                groups.append(kit_group)
+                added += len(kit_group.get("hooks") or [])
+                continue
+            hooks = ensure(group, "hooks", list)
+            commands = {h.get("command") for h in hooks if isinstance(h, dict)}
+            for hook in kit_group.get("hooks") or []:
+                if hook.get("command") not in commands:
+                    hooks.append(hook)
+                    added += 1
+except TypeError:
+    print("invalid")
+    sys.exit(0)
+
+if added:
+    with open(target_path, "w", encoding="utf-8") as f:
+        f.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+print(added)
+PY
+)
+  case $merge_result in
+    invalid)
+      echo "  略過（內容不是可合併的 JSON 物件）：.claude/settings.json，請手動合併 kit 的規則（見 docs/ops-agents.md）"
+      return 1
+      ;;
+    0)
+      echo "  略過（已含 kit 的規則）：.claude/settings.json"
+      return 1
+      ;;
+    *)
+      echo "  已合併：.claude/settings.json（補上 $merge_result 項 kit 規則）"
+      ;;
+  esac
+}
+
 # install_kit：逐檔複製所選 agent-team kit 的骨架到目標根目錄，已存在的檔案略過；
 # 範本 Agent 定義依角色判斷：目標安裝前已有同角色（可能改過名）就不建立，避免出現兩個同角色的 Agent；
 # 目標有未標記角色的舊定義時，核心 kit 的範本整組不建立（標記出現前安裝的專案，行為與舊版相同）
@@ -309,7 +393,9 @@ install_kit() {
     if is_agent_template "$rel"; then
       reason=$(agent_skip_reason "$rel")
     fi
-    if [ -e "$TARGET/$rel" ]; then
+    if [ "$rel" = .claude/settings.json ] && [ -e "$TARGET/$rel" ]; then
+      merge_settings "$KIT_DIR/$rel" "$TARGET/$rel" || skipped=$((skipped + 1))
+    elif [ -e "$TARGET/$rel" ]; then
       echo "  略過（已存在）：$rel"
       skipped=$((skipped + 1))
     elif [ -n "$reason" ]; then
