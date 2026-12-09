@@ -64,3 +64,78 @@ def test_digest_changes_with_value(tmp_path):
     # Assert
     assert before != after
     assert "one" not in before and "two" not in after
+
+
+# ---- 多行值與格式錯誤（SDP-232）----
+
+
+def _store(tmp_path, content, newline="\n"):
+    path = tmp_path / "services.env"
+    path.write_bytes(content.replace("\n", newline).encode("utf-8"))
+    return SecretStore(path)
+
+
+def test_double_quoted_value_spans_lines(tmp_path):
+    # Arrange
+    store = _store(tmp_path, 'export KEY="untrusted comment: key\nRWQ-second-line"\nAFTER=next\n')
+    # Act
+    value = store.value("KEY")
+    # Assert
+    assert value == "untrusted comment: key\nRWQ-second-line"
+    assert store.value("AFTER") == "next"
+
+
+def test_comment_after_closing_quote_is_accepted(tmp_path):
+    # Arrange
+    store = _store(tmp_path, 'KEY="line-one\nline-two"  # 金鑰\n')
+    # Act / Assert
+    assert store.value("KEY") == "line-one\nline-two"
+
+
+def test_backslash_n_is_kept_literally(tmp_path):
+    # Arrange
+    store = _store(tmp_path, 'B=line-one\\nline-two\nQ="line-one\\nline-two"\n')
+    # Act / Assert
+    assert store.value("B") == "line-one\\nline-two"
+    assert len(store.value("B")) == 18
+    assert store.value("Q") == "line-one\\nline-two"
+
+
+def test_crlf_multiline_value_joined_with_lf(tmp_path):
+    # Arrange
+    store = _store(tmp_path, 'KEY="line-one\nline-two"\nNEXT=ok\n', newline="\r\n")
+    # Act / Assert
+    assert store.value("KEY") == "line-one\nline-two"
+    assert store.value("NEXT") == "ok"
+
+
+@pytest.mark.parametrize(
+    ("content", "line"),
+    [
+        ("OK=fine\nC=line-one\nline-two\n", 3),
+        ('OK=fine\nA="line-one\nline-two\n', 2),
+        ('KEY="line-one\nline-two" trailing-junk\n', 2),
+        ("OK=fine\nstray words here\nLATER=zzz-later\n", 2),
+    ],
+    ids=["dangling-continuation", "unclosed-quote", "text-after-quote", "garbage-line"],
+)
+def test_malformed_file_reports_line_without_values(tmp_path, content, line):
+    # Arrange
+    store = _store(tmp_path, content)
+    # Act
+    with pytest.raises(SecretStoreError) as exc:
+        store.names()
+    # Assert
+    message = str(exc.value)
+    assert "services.env" in message
+    assert f"第 {line} 行" in message
+    for fragment in ("fine", "line-one", "line-two", "trailing-junk", "stray", "zzz-later"):
+        assert fragment not in message
+
+
+def test_malformed_file_refuses_value_of_valid_name(tmp_path):
+    # Arrange
+    store = _store(tmp_path, "GOOD=ok\nC=line-one\nline-two\n")
+    # Act / Assert
+    with pytest.raises(SecretStoreError):
+        store.value("GOOD")

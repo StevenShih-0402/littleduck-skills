@@ -137,9 +137,18 @@ curl -fsSL https://raw.githubusercontent.com/StevenShih-0402/littleduck-skills/m
    chmod 600 ~/.config/littleduck/secrets/myapp/services.env
    ```
 
+   多行的值（例：minisign 私鑰）用雙引號跨行包起來，換行會原樣保留；反斜線不轉義，值內不能含 `"`：
+
+   ```sh
+   MINISIGN_SECRET_KEY="untrusted comment: minisign encrypted secret key
+   RWQ…第二行…"
+   ```
+
+   檔案裡有無法解析的行（例：沒加引號的值換行）或引號沒成對時，網關會整份拒讀並指出行號，不會把截斷的值送出。**從舊版升級**：舊版會默默略過這類行，升級後若 `ldops doctor` 回報 `services.env 第 N 行`，照行號修正即可。
+
    計畫只寫名稱（`stdin_secret = "DEPLOY_KEY"`），網關執行時才讀值、經 stdin 交給 CLI，值不會出現在指令參數、輸出、計畫或稽核紀錄。Replica 回報缺少某個名稱時，由你把它加進這個檔案。
 
-4. **檢查**：`ldops doctor` 會檢查已啟用服務的 CLI（並印出版本）、`token_env` 是否已設、秘密目錄；`ldops secret check` 比對 `services.env` 與各服務上的 secret 名稱。
+4. **檢查**：`ldops doctor` 會檢查已啟用服務的 CLI（並印出版本）、`token_env` 是否已設、秘密目錄與 `services.env` 能否完整解析；`ldops secret check` 比對 `services.env` 與各服務上的 secret 名稱。
 
 5. **試用**：
    - 只看不改：對 Replica 說「比對 GitHub 和 Woodpecker 的 secret」或「看最近的 CI 狀態」。

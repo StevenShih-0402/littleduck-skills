@@ -196,6 +196,21 @@ def test_secret_check_without_secrets_config(env, write_config, capsys):
     assert 'source = "dir"' in capsys.readouterr().err
 
 
+def test_secret_check_refuses_malformed_services_env(env, capsys):
+    # Arrange：SENTRY_DSN 沒加引號就換行，留下無法解析的續行
+    (env["secrets"] / "services.env").write_text(f"DEPLOY_KEY={SECRET_VALUE}\nSENTRY_DSN=part-one\npart-two\n")
+    # Act
+    code = main(["secret", "check"])
+    captured = capsys.readouterr()
+    # Assert
+    assert code != 0
+    assert "services.env" in captured.err and "第 3 行" in captured.err
+    assert "DEPLOY_KEY" not in captured.out
+    assert env["fakes"].calls() == []
+    for value in (SECRET_VALUE, "part-one", "part-two"):
+        assert value not in captured.out + captured.err
+
+
 # ---------- status ／ doctor ----------
 
 
@@ -229,6 +244,40 @@ def test_doctor_reports_unset_service_token(env, monkeypatch, capsys):
     # Assert
     assert code != 0
     assert "CF_TOKEN 未設定" in capsys.readouterr().out
+
+
+def test_doctor_fails_on_unclosed_quote_in_services_env(env, capsys):
+    # Arrange
+    (env["secrets"] / "services.env").write_text(f'DEPLOY_KEY="{SECRET_VALUE}\nstill-open\n')
+    # Act
+    code = main(["doctor"])
+    out = capsys.readouterr().out
+    # Assert
+    assert code != 0
+    assert "✗ services.env 第 1 行" in out
+    assert SECRET_VALUE not in out and "still-open" not in out
+
+
+def test_doctor_accepts_multiline_value(env, capsys):
+    # Arrange
+    (env["secrets"] / "services.env").write_text(f'DEPLOY_KEY={SECRET_VALUE}\nKEY="line-one\nline-two"\n')
+    # Act
+    main(["doctor"])
+    out = capsys.readouterr().out
+    # Assert
+    assert "✓ services.env 格式正確（2 個名稱）" in out
+    assert "line-one" not in out and SECRET_VALUE not in out
+
+
+def test_doctor_reports_services_env_not_created(env, capsys):
+    # Arrange
+    (env["secrets"] / "services.env").unlink()
+    # Act
+    main(["doctor"])
+    out = capsys.readouterr().out
+    # Assert
+    assert "尚未建立" in out and "services.env" in out
+    assert "格式正確" not in out
 
 
 # ---------- audit ----------

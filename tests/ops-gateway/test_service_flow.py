@@ -379,6 +379,77 @@ def test_secret_changed_after_approval_refused(env, capsys):
     assert env["fakes"].calls() == []
 
 
+# ---------- 多行值與格式錯誤（SDP-232）----------
+
+MULTILINE_FIRST = "untrusted comment: fake-key"
+MULTILINE_SECOND = "RWQfake-second-line-7c1"
+
+MULTILINE_STEP = """
+role = "service-ops"
+
+[[steps]]
+id = "gh"
+target = "github"
+tier = "L2"
+command = ["gh", "secret", "set", "MINISIGN_SECRET_KEY"]
+stdin_secret = "MINISIGN_SECRET_KEY"
+diff = "新增 secret MINISIGN_SECRET_KEY（只列名稱）"
+verify = ["gh", "secret", "list"]
+rollback = ["gh", "secret", "delete", "MINISIGN_SECRET_KEY"]
+"""
+
+
+def test_malformed_services_env_rejects_plan_save(env, capsys):
+    # Arrange：沒加引號的值換行，第二行變成無法解析的續行
+    (env["secrets"] / "services.env").write_text(f"DEPLOY_KEY={SECRET_VALUE}\nleftover-line-x\n")
+    # Act
+    code, plan_id, captured = save(env, SAME_SECRET_TWO_SERVICES, capsys)
+    # Assert
+    assert code != 0 and plan_id is None
+    assert "services.env" in captured.err and "第 2 行" in captured.err
+    assert SECRET_VALUE not in captured.out + captured.err
+    assert "leftover-line-x" not in captured.out + captured.err
+    assert not list(env["state"].rglob("p-*"))
+
+
+def test_services_env_broken_after_approval_refuses_run(env, capsys):
+    # Arrange
+    _, plan_id, _ = save(env, SAME_SECRET_TWO_SERVICES, capsys)
+    assert main(["approve", plan_id, "--step", "gh"]) == 0
+    (env["secrets"] / "services.env").write_text(f'DEPLOY_KEY="{SECRET_VALUE}\nno-closing-quote\n')
+    capsys.readouterr()
+    # Act
+    run = main(["run", plan_id, "--step", "gh"])
+    captured = capsys.readouterr()
+    # Assert
+    assert run != 0
+    assert env["fakes"].calls() == []
+    assert SECRET_VALUE not in captured.out + captured.err
+
+
+def test_multiline_secret_sent_whole_and_each_line_masked(env, capsys):
+    # Arrange：假 gh 只回顯金鑰的第二行
+    (env["secrets"] / "services.env").write_text(
+        f'DEPLOY_KEY={SECRET_VALUE}\nMINISIGN_SECRET_KEY="{MULTILINE_FIRST}\n{MULTILINE_SECOND}"\n'
+    )
+    env["fakes"].respond("gh", ["secret", "set"], f"stored {MULTILINE_SECOND}\n")
+    code, plan_id, _ = save(env, MULTILINE_STEP, capsys)
+    assert code == 0
+    assert main(["approve", plan_id, "--step", "gh"]) == 0
+    capsys.readouterr()
+    # Act
+    run = main(["run", plan_id, "--step", "gh"])
+    captured = capsys.readouterr()
+    # Assert
+    assert run == 0
+    gh_set = next(c for c in env["fakes"].calls() if c["argv"][:2] == ["secret", "set"])
+    assert gh_set["stdin"] == f"{MULTILINE_FIRST}\n{MULTILINE_SECOND}"
+    for line in (MULTILINE_FIRST, MULTILINE_SECOND):
+        assert line not in captured.out + captured.err
+        assert line not in state_text(env)
+    assert "‹masked›" in captured.out
+
+
 def test_failed_verify_rolls_back_service_step(env, capsys):
     # Arrange
     env["fakes"].respond("gh", ["secret", "list"], "", exit_code=1)
