@@ -1,6 +1,6 @@
 ---
 name: ops-gateway
-description: 維運網關 ldops 的使用說明：維運 Agent 碰正式環境與外部服務（GitHub、GitLab、Cloudflare、Woodpecker）的唯一通道，負責啟用判定、指令分級（L0／L1／L2／禁止）、範圍限定、唯讀執行、環境變數與 secret 名稱比對、計畫收件與核准（L1 整批、L2 逐步、雜湊綁定、有效期、用過即失效）、秘密經 stdin 注入、執行與回滾、輸出遮罩與稽核紀錄。Use when a maintenance agent (host-ops or service-ops role) needs to observe or change a host or external service, the main conversation saves or approves an ops plan, or the user asks how ldops classifies, approves, masks or audits commands.
+description: 維運網關 ldops 的使用說明：維運 Agent 碰正式環境與外部服務（GitHub、GitLab、Cloudflare、Woodpecker、Jenkins、R2）的唯一通道，負責啟用判定、指令分級（L0／L1／L2／禁止）、範圍限定、唯讀執行、環境變數與 secret 名稱比對、計畫收件與核准（L1 整批、L2 逐步、雜湊綁定、有效期、用過即失效）、秘密經 stdin 注入、執行與回滾、輸出遮罩與稽核紀錄。Use when a maintenance agent (host-ops or service-ops role) needs to observe or change a host or external service, the main conversation saves or approves an ops plan, or the user asks how ldops classifies, approves, masks or audits commands.
 ---
 
 # Skill: ops-gateway（維運網關 ldops）
@@ -36,8 +36,8 @@ ldops <子指令> …                                   # 需自行把 bin/ 放�
 | 子指令 | 誰用 | 用途 |
 |--------|------|------|
 | `status <host-ops\|service-ops>` | 全部 | 回報是否啟用、可用與停用的目標；`--check` 只以結束碼回答（hook 使用） |
-| `doctor` | 全部 | 只檢查**已啟用**目標需要的條件：Python 版本、`ssh`／`hcloud`、服務的 CLI（`gh`／`glab`／`woodpecker-cli`，印出版本）、環境變數名稱是否已設、SSH 別名能否以 BatchMode 連上、秘密目錄在 repo 外且存在、`services.env` 能完整解析（格式錯誤時指出行號）、`bypassPermissions` 與缺少 `ldops approve` ask 規則的警告 |
-| `read <主機\|服務> -- <指令…>` | 維運 Agent | 只執行 **L0**。主機指令經 SSH 在 `app_dir` 執行，`docker compose` 會自動套用設定檔的 `compose_file`，並帶入 `compose_env` 的變數，`hcloud server describe` 在本機對設定的 server 執行。服務指令在本機執行，網關補上設定的 repo／zone（自帶就拒絕）；`cf` 由網關內建 client 處理 |
+| `doctor` | 全部 | 只檢查**已啟用**目標需要的條件：Python 版本、`ssh`／`hcloud`、服務的 CLI（`gh`／`glab`／`woodpecker-cli`／`rclone`，印出版本；`cf`、`jk` 是內建 client，不需要 Java 或其他 CLI）、每個憑證環境變數名稱是否已設、SSH 別名能否以 BatchMode 連上、秘密目錄在 repo 外且存在、`services.env` 能完整解析（格式錯誤時指出行號）、`bypassPermissions` 與缺少 `ldops approve` ask 規則的警告 |
+| `read <主機\|服務> -- <指令…>` | 維運 Agent | 只執行 **L0**。主機指令經 SSH 在 `app_dir` 執行，`docker compose` 會自動套用設定檔的 `compose_file`，並帶入 `compose_env` 的變數，`hcloud server describe` 在本機對設定的 server 執行。服務指令在本機執行，網關補上設定的 repo／zone／bucket（自帶就拒絕）；`cf`、`jk` 由網關內建 client 處理 |
 | `env check <主機>` | 維運 Agent | 比對 repo 內 `env_template` 與主機 `env_file` 的**變數名稱**。主機端只回傳名稱，值不離開主機 |
 | `plan save <計畫檔>` | **主對話** | 收件檢查（見下方「計畫」），合格才存進狀態目錄並回傳 plan id；不合格整份拒收、列出所有問題 |
 | `plan show <plan-id>` | 全部 | 列出每步的分級、做什麼、verify、rollback 與核准狀態 |
@@ -48,7 +48,7 @@ ldops <子指令> …                                   # 需自行把 bin/ 放�
 | `audit [--role R] [--limit N] [--run <plan-id>]` | 全部 | 印出稽核紀錄；未指定 `--role` 時列出所有已啟用角色；`--run` 只列某份計畫 |
 | `secret check [<服務>]` | 維運 Agent | 比對 `services.env` 與各服務上的 secret **名稱**（缺少／只在服務上）；不讀也不顯示任何值。Woodpecker 不分大小寫比對 |
 
-設定檔不存在、`enabled = false` 或內容有誤時，除了 `status` 與 `doctor` 一律拒絕（fail closed）。主機或服務停用、不存在時同樣拒絕。目標名稱是 `github`／`gitlab`／`cloudflare`／`woodpecker` 時屬於 `service-ops`，其餘屬於 `host-ops`（主機不能取這四個名字）。
+設定檔不存在、`enabled = false` 或內容有誤時，除了 `status` 與 `doctor` 一律拒絕（fail closed）。主機或服務停用、不存在時同樣拒絕。目標名稱是 `github`／`gitlab`／`cloudflare`／`woodpecker`／`jenkins`／`r2` 時屬於 `service-ops`，其餘屬於 `host-ops`（主機不能取這六個名字）。
 
 ## 分級
 
@@ -67,20 +67,22 @@ ldops <子指令> …                                   # 需自行把 bin/ 放�
 
 | 分級 | 外部服務（內建規則） |
 |------|------|
-| L0 | `gh secret list`／`variable list`／`run list`／`run view`（含 `--log`）／`workflow list`／`workflow view`／`pr list`／`pr view <編號或分支>`、`glab variable list`／`ci list`／`ci get`／`ci trace <job>`／`schedule list`、`gh api`／`glab api` 的唯讀白名單端點（見下方）、`woodpecker-cli repo secret ls`／`show`、`repo show`、`pipeline ls`／`last`／`show`／`ps`、`cf dns list` |
-| L1 | `gh workflow run`／`run rerun`／`run cancel`、`glab ci run`／`ci retry`、`woodpecker-cli pipeline start`／`stop` |
-| L2 | 設定或刪除 secret／變數、`cf dns create`／`delete`、白名單以外或帶寫入旗標的 `gh api`／`glab api`，以及其他比對不到的指令 |
-| 禁止 | `gh`／`glab repo delete`／`archive`、`woodpecker-cli repo rm`／`pipeline purge`、`cf zone delete` |
+| L0 | `gh secret list`／`variable list`／`run list`／`run view`（含 `--log`）／`workflow list`／`workflow view`／`pr list`／`pr view <編號或分支>`、`glab variable list`／`ci list`／`ci get`／`ci trace <job>`／`schedule list`、`gh api`／`glab api` 的唯讀白名單端點（見下方）、`woodpecker-cli repo secret ls`／`show`、`repo show`、`pipeline ls`／`last`／`show`／`ps`、`cf dns list`、`jk job list`／`build list`／`build show`／`build log <job> <編號或 last>`、`rclone ls`／`lsl`／`lsf`／`lsjson`／`size`（只帶唯讀旗標）、GHCR package 的 GET |
+| L1 | `gh workflow run`／`run rerun`／`run cancel`、`glab ci run`／`ci retry`、`woodpecker-cli pipeline start`／`stop`、`jk build trigger` |
+| L2 | 設定或刪除 secret／變數、`cf dns create`／`delete`、`jk build stop`、`rclone deletefile`／`delete <路徑>`、刪除單一 GHCR 版本、白名單以外或帶寫入旗標的 `gh api`／`glab api`，以及其他比對不到的指令 |
+| 禁止 | `gh`／`glab repo delete`／`archive`、`woodpecker-cli repo rm`／`pipeline purge`、`cf zone delete`、`jk job delete`、`rclone purge` 與沒給路徑的 `delete`／`rmdir`／`rmdirs`、刪除整個 GHCR package |
 
-指令開頭必須是該服務的程式（`gh`、`glab`、`woodpecker-cli`、`cf`），`--repo`、`-R`、`--repository`、`--org`、`--zone` 等範圍參數一律由網關補上，Agent 自帶就拒絕。`gh pr view`／`pr list` 不能帶 PR URL（URL 會自帶 repo），一樣拒絕。
+指令開頭必須是該服務的程式（`gh`、`glab`、`woodpecker-cli`、`cf`、`jk`、`rclone`），`--repo`、`-R`、`--repository`、`--org`、`--zone`、`--url`、`--config`、`--s3-…` 等範圍參數一律由網關決定，Agent 自帶就拒絕；唯一例外是 github 設定了 `extra_repos` 時，`--repo`／`-R` 可以選 `repo` 或 `extra_repos` 其中之一。jenkins 的 job 必須在設定的 `jobs` 內；r2 的路徑只能是 bucket 內的相對路徑（不能含 `:`、`..` 或以 `/` 開頭）。`gh pr view`／`pr list` 不能帶 PR URL（URL 會自帶 repo），一樣拒絕。
 
 `gh api`／`glab api` 不補範圍，改為檢查端點：
 
-- 端點必須寫出設定的 repo：`repos/<repo>/…`、`projects/<URL 編碼的 repo>/…`。
+- 端點必須寫出設定的 repo：`repos/<repo>/…`（`repo` 或 `extra_repos` 之一）、`projects/<URL 編碼的 repo>/…`；或 github 設定的 `packages`：`users|orgs/<owner>/packages/container/<名稱>/…`。
 - 以下一律拒絕：其他 repo、`user`、`graphql`、placeholder（`{owner}`、`:fullpath`）、數字 project id、自帶 `--hostname`。
 - 範圍內只有固定白名單端點，且只帶唯讀旗標（`--jq`、`--paginate`、`-X GET` 等）時才是 L0：
   - GitHub：`repos/<repo>`、`…/vulnerability-alerts`、`…/automated-security-fixes`
   - GitLab：`projects/<編碼 repo>`、`…/pipeline_schedules`
+  - GHCR：package 本身、`…/versions`、`…/versions/<id>`
+- `-X DELETE` 刪除單一 GHCR 版本為 L2，刪除整個 package 為禁止。
 - 其餘皆為 L2。完整清單見 service-ops 的 references。
 
 `read` 拒絕 L1／L2 時，把那一步寫進計畫；禁止的動作只能附上給 user 手動執行的完整單行指令。不要換一種寫法重試。
@@ -192,8 +194,8 @@ rollback = ["gh", "secret", "delete", "DEPLOY_KEY"]
 設定檔是 `ops/host-ops.toml` 與 `ops/service-ops.toml`，範例見 `ops/*.example.toml`，只放「去哪裡、能做什麼」：
 
 - `ssh` 只能寫 `~/.ssh/config` 的 Host 別名，寫成帳號、IP 或路徑會被拒絕。
-- 服務的範圍：`github`／`gitlab`／`woodpecker` 寫 `repo`（`owner/name`），`cloudflare` 寫 `zone`（網域）。
-- token 只寫環境變數名稱（`token_env`；`cloudflare` 必填，其餘可用 CLI 的登入狀態）。
+- 服務的範圍：`github`／`gitlab`／`woodpecker` 寫 `repo`（`owner/name`），`cloudflare` 寫 `zone`（網域），`jenkins` 寫 `url`（https）與 `jobs`，`r2` 寫 `bucket` 與 `account_id`。github 可另加 `extra_repos`（其他可操作的 repo）與 `packages`（GHCR 的 `owner/名稱`）。
+- 憑證只寫環境變數名稱：`token_env`（`cloudflare`、`jenkins` 必填，其餘可用 CLI 的登入狀態）、`jenkins` 的 `user_env`、`r2` 的 `access_key_env`／`secret_key_env`。
 - 秘密值放在 `[secrets] path` 指的 repo 外目錄：每台主機一份 `<主機>.env`，外部服務共用一份 `services.env`。
 - `services.env` 的格式：每行 `NAME=value`（可加 `export `、`#` 註解）。多行值（例：金鑰）用**雙引號跨行**包起來，換行原樣保留；引號內外的反斜線都不轉義（字面 `\n` 就是兩個字元），值內不能含 `"`：
 

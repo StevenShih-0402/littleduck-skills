@@ -12,7 +12,7 @@
 | Agent | 角色 | 負責 | 本版本 |
 |-------|------|------|--------|
 | Gin | `host-ops` | 正式環境主機：容器狀態、log、環境變數名稱比對、主機強化檢查、Hetzner 主機資訊；經你核准後部署、上傳設定、推送 `.env` | 觀察＋核准後變更 |
-| Replica | `service-ops` | 外部服務的設定：GitHub Actions secret／workflow、GitLab CI/CD 變數／pipeline、Woodpecker secret／pipeline、Cloudflare DNS 記錄 | 觀察＋核准後變更 |
+| Replica | `service-ops` | 外部服務的設定：GitHub Actions secret／workflow、GHCR 映像版本、GitLab CI/CD 變數／pipeline、Woodpecker secret／pipeline、Cloudflare DNS 記錄、Jenkins build、Cloudflare R2 物件 | 觀察＋核准後變更 |
 
 > 讀取（L0）兩個 Agent 都可以直接做。重啟、部署、觸發 pipeline（L1）與改設定、推送 `.env`、設定 secret、改 DNS（L2）一律要**先由你核准**：Agent 先產出計畫，你在 `/ops` 裡核准（L1 整批、L2 逐步），網關才會執行。禁止的操作（刪 volume、關防火牆、刪 repo、刪 zone 等）永遠不執行。兩個角色各自啟用，可以只用其中一個。
 
@@ -121,6 +121,10 @@ curl -fsSL https://raw.githubusercontent.com/StevenShih-0402/littleduck-skills/m
    | GitLab | `glab` | `glab auth login`，或 `token_env` | project access token，`api` scope、Maintainer 角色，只限這個專案 |
    | Woodpecker | `woodpecker-cli` | `woodpecker-cli setup`，或 `WOODPECKER_SERVER`／`WOODPECKER_TOKEN`、`token_env` | 個人 token；帳號只需要這個 repo 的管理權限 |
    | Cloudflare | 不需要（網關內建 client） | `token_env` 必填 | API token，只授權這個 zone 的 `Zone:Read`、`DNS:Edit` |
+   | Jenkins | 不需要（網關內建 client，**不需要 Java**） | `user_env`、`token_env` 必填 | 專用帳號的 API token；帳號只給設定 `jobs` 的 Job／Read、Build、Cancel |
+   | Cloudflare R2 | `rclone` | `access_key_env`、`secret_key_env` 必填 | 在 R2 的「Manage API tokens」建立 token，權限選 Object Read（要刪物件才選 Object Read & Write），**只套用到這一個 bucket**；記下 S3 的 Access Key ID 與 Secret Access Key |
+
+   GitHub 另外有兩個選填欄位：`extra_repos` 讓 Replica 以 `--repo` 選另外幾個 repo（例：發版用的 `myapp-releases`），token 也要授權這些 repo；`packages` 讓 Replica 查 GHCR 的映像版本，token 需要 `read:packages`，要刪舊版本時再加 `delete:packages`（classic token 的 scope；fine-grained token 目前不支援 packages）。
 
 2. **建立設定檔**：
 
@@ -128,7 +132,14 @@ curl -fsSL https://raw.githubusercontent.com/StevenShih-0402/littleduck-skills/m
    cp ops/service-ops.example.toml ops/service-ops.toml
    ```
 
-   依專案修改 `project`，以及每個 `services.<名稱>` 的 `enabled`、`repo`／`zone`、`token_env`，最後把最上方的 `enabled` 改成 `true`。`repo`／`zone` 就是 Replica 的操作範圍：網關會自動補上，Agent 不能自己改成別的 repo 或 zone。
+   依專案修改 `project`，以及每個 `services.<名稱>` 的 `enabled`、範圍與憑證變數名稱，最後把最上方的 `enabled` 改成 `true`。範圍就是 Replica 能碰的地方，網關會自動補上，Agent 不能自己改：
+
+   | 服務 | 範圍欄位 |
+   |------|----------|
+   | GitHub、GitLab、Woodpecker | `repo`（GitHub 可加 `extra_repos`、`packages`） |
+   | Cloudflare | `zone` |
+   | Jenkins | `url`（只接受 https）與 `jobs`（只能查看、觸發這些 job） |
+   | R2 | `bucket` 與 `account_id`（Cloudflare 帳號 ID，不是秘密） |
 
 3. **準備秘密檔**：要讓 Replica 設定 CI secret 時，把值放在秘密目錄的 `services.env`（所有服務共用一份，格式 `NAME=value`）：
 
@@ -148,11 +159,12 @@ curl -fsSL https://raw.githubusercontent.com/StevenShih-0402/littleduck-skills/m
 
    計畫只寫名稱（`stdin_secret = "DEPLOY_KEY"`），網關執行時才讀值、經 stdin 交給 CLI，值不會出現在指令參數、輸出、計畫或稽核紀錄。Replica 回報缺少某個名稱時，由你把它加進這個檔案。
 
-4. **檢查**：`ldops doctor` 會檢查已啟用服務的 CLI（並印出版本）、`token_env` 是否已設、秘密目錄與 `services.env` 能否完整解析；`ldops secret check` 比對 `services.env` 與各服務上的 secret 名稱。
+4. **檢查**：`ldops doctor` 會檢查已啟用服務的 CLI（並印出版本；Cloudflare、Jenkins 用內建 client，不檢查 CLI 或 Java）、每個憑證變數名稱是否已設、秘密目錄與 `services.env` 能否完整解析；`ldops secret check` 比對 `services.env` 與各服務上的 secret 名稱。
 
 5. **試用**：
    - 只看不改：對 Replica 說「比對 GitHub 和 Woodpecker 的 secret」或「看最近的 CI 狀態」。
-   - 要變更：`/ops github 新增 DEPLOY_KEY`、`/ops cloudflare 新增測試 TXT 記錄後刪除`。
+   - 要變更：`/ops github 新增 DEPLOY_KEY`、`/ops cloudflare 新增測試 TXT 記錄後刪除`、`/ops jenkins 以 1.3.0 重新部署 production`。
+   - R2：「確認 r2 今天的 DB 備份有沒有上傳」。
 
 ## 4. 核准流程（`/ops`）
 
@@ -182,7 +194,7 @@ sequenceDiagram
 
 依據：`.claude/commands/ops.md`、`.claude/skills/ops-gateway/SKILL.md`。
 
-- **依目標派工**：`/ops` 的第一個字是目標。`github`、`gitlab`、`cloudflare`、`woodpecker` 派給 Replica，其餘當主機派給 Gin。一個請求同時動到主機和外部服務時，拆成兩份計畫依序處理。
+- **依目標派工**：`/ops` 的第一個字是目標。`github`、`gitlab`、`cloudflare`、`woodpecker`、`jenkins`、`r2` 派給 Replica，其餘當主機派給 Gin。一個請求同時動到主機和外部服務時，拆成兩份計畫依序處理。
 - **核准綁定內容**：網關記下每步內容的雜湊。核准之後，只要計畫、上傳的檔案、腳本、秘密檔（含 `services.env` 中被引用的值）、主機或服務設定有任何改動，核准就失效。
 - **有效期限**：`approval_ttl_minutes`（預設 30 分鐘）內要執行，過期要重新核准。
 - **用過即失效**：同一個核准只能執行一次。
@@ -261,10 +273,10 @@ sequenceDiagram
 
 | 分級 | 例子 |
 |------|------|
-| L0 讀取 | `gh secret list`、`gh run list`、`gh pr list`、`glab variable list`、`glab ci trace <job>`、`glab schedule list`、`gh api`／`glab api` 的唯讀白名單端點、`woodpecker-cli repo secret ls`、`woodpecker-cli pipeline ls`、`cf dns list` |
-| L1 操作 | `gh workflow run`、`gh run rerun`、`glab ci run`、`woodpecker-cli pipeline start` |
-| L2 變更 | 設定或刪除 secret／變數、`cf dns create`／`delete`、白名單以外或帶寫入旗標的 `gh api`／`glab api`，以及所有比對不到規則的指令 |
-| 禁止 | 刪除或封存 repo、`woodpecker-cli pipeline purge`、刪除 Cloudflare zone |
+| L0 讀取 | `gh secret list`、`gh run list`、`gh pr list`、`glab variable list`、`glab ci trace <job>`、`glab schedule list`、`gh api`／`glab api` 的唯讀白名單端點、`woodpecker-cli repo secret ls`、`woodpecker-cli pipeline ls`、`cf dns list`、`jk build log <job> last`、`rclone lsl <路徑>`、GHCR 映像版本列表 |
+| L1 操作 | `gh workflow run`、`gh run rerun`、`glab ci run`、`woodpecker-cli pipeline start`、`jk build trigger` |
+| L2 變更 | 設定或刪除 secret／變數、`cf dns create`／`delete`、`jk build stop`、`rclone deletefile`／`delete <路徑>`、刪除單一 GHCR 版本、白名單以外或帶寫入旗標的 `gh api`／`glab api`，以及所有比對不到規則的指令 |
+| 禁止 | 刪除或封存 repo、`woodpecker-cli pipeline purge`、刪除 Cloudflare zone、刪除 Jenkins job、`rclone purge` 或沒給路徑的刪除、刪除整個 GHCR package |
 
 完整規則見 `.claude/skills/ops-gateway/SKILL.md` 與 `.claude/skills/service-ops/references/`。設定檔的 `[policy] extra_l2` 只能把指令調嚴，不提供調鬆的選項；L1 也沒有自動核准的設定。
 
@@ -319,6 +331,15 @@ sequenceDiagram
 - **新增 L0**：`glab ci trace <job>`、`glab schedule list`、`gh pr list`、`gh pr view`，以及 `gh api`／`glab api` 的唯讀白名單端點。Replica 查這些資料不再需要你逐步核准。
 - **api 改為先驗範圍**：端點不在設定的 repo 底下（其他 repo、`user`、`graphql`、placeholder、自帶 `--hostname`）時一律拒絕。以前這類指令是 L2，可經你核准後執行。已存檔的計畫若含這類步驟，重新 `plan save` 會被退件；真的需要時請手動操作。
 
+### 升級網關：Jenkins、R2、GHCR 與多 repo
+
+重跑 `install.sh agent-team-ops` 會更新 `ops-gateway` 與 `service-ops`。新服務與新欄位都是選填，既有的 `ops/service-ops.toml` 不用改：
+
+- 要用 Jenkins、R2：照第 3 節「啟用 Replica」的表準備憑證，把新版 `ops/service-ops.example.toml` 的 `[services.jenkins]`、`[services.r2]` 複製到自己的設定檔（範例檔已存在時不會被覆寫，請從 `littleduck-skills/agent-team-ops/ops/service-ops.example.toml` 複製）。
+- 要查 GHCR 或操作第二個 repo：在 `[services.github]` 加 `packages` 或 `extra_repos`。沒加 `extra_repos` 時，帶 `--repo` 一樣會被拒絕。
+- `.claude/agents/replica.md` 與 `.claude/commands/ops.md` 已存在就不會被覆寫；要讓 `/ops jenkins …`、`/ops r2 …` 派給 Replica，請把服務清單補上 `jenkins`、`r2`（或換成新版再合併自己的修改）。
+- 改完跑一次 `ldops doctor`。
+
 ### 從只有 Gin 的版本升級（加入 Replica）
 
 重跑 `install.sh agent-team-ops` 時：
@@ -360,8 +381,8 @@ sequenceDiagram
   - 更強的隔離是讓金鑰由另一個 OS 帳號持有、網關以 `sudo -u` 執行，Agent 的帳號連 socket 都碰不到。代價是要設 sudoers、跨帳號的狀態目錄與專案權限，目前不採用；真的需要時再評估。
 - **非 root 的 deploy 帳號**：注意加入 `docker` 群組等同 root；要更嚴就改用 rootless Docker，或用 sudoers 只允許特定指令。
 - **SSH 限制**：只用金鑰登入、防火牆限制來源 IP、啟用 fail2ban。Gin 的「主機強化檢查」可以幫你確認這些設定。
-- **token 最小範圍**：Hetzner token 只給需要的專案；GitHub／GitLab／Cloudflare 的 token 只授權設定檔中的那個 repo 或 zone（建議權限見第 3 節）；各平台開 MFA。
-- **網關的範圍限定不是權限邊界**：網關會補上 repo／zone，並拒絕自帶範圍、PR URL 與設定 repo 以外的 `gh api`／`glab api` 端點。但它只看指令文字，token 本身只授權單一 repo／zone 才是真正的限制。
+- **token 最小範圍**：Hetzner token 只給需要的專案；GitHub／GitLab／Cloudflare 的 token 只授權設定檔中的那個 repo 或 zone，Jenkins 帳號只給設定的 job 權限，R2 token 只套用到設定的 bucket（建議權限見第 3 節）；各平台開 MFA。
+- **網關的範圍限定不是權限邊界**：網關會補上 repo／zone／bucket，並拒絕自帶範圍、PR URL、清單外的 Jenkins job 與設定 repo 以外的 `gh api`／`glab api` 端點。但它只看指令文字，token 本身只授權單一 repo／zone 才是真正的限制。
 - **不要用 `bypassPermissions` 執行 Claude Code**：核准流程依賴 Claude Code 的權限提示（見第 4 節）。
 - **AI 工具本身的權限**：專案若註冊了 docker MCP，它等同拿到本機 docker（接近 root）。維運 Agent 不使用任何 MCP 碰正式環境；請檢討是否還需要它。
 

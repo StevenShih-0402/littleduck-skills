@@ -10,7 +10,7 @@ argument-hint: <主機或服務> <請求，例：production 部署 1.3.0／githu
 | 目標 | 角色 | 範本名稱 | 定義檔的角色標記 |
 |------|------|----------|------------------|
 | 主機（`ops/host-ops.toml` 的 `[hosts.*]`） | `host-ops` | Gin | `<!-- littleduck-role: host-ops -->` |
-| 外部服務（`github`、`gitlab`、`cloudflare`、`woodpecker`） | `service-ops` | Replica | `<!-- littleduck-role: service-ops -->` |
+| 外部服務（`github`、`gitlab`、`cloudflare`、`woodpecker`、`jenkins`、`r2`） | `service-ops` | Replica | `<!-- littleduck-role: service-ops -->` |
 
 專案可能改過 Agent 名稱，派工對象以 `.claude/agents/` 中帶該角色標記的定義為準。以下把「該角色的 Agent」簡稱為**維運 Agent**。你負責：
 
@@ -26,7 +26,7 @@ argument-hint: <主機或服務> <請求，例：production 部署 1.3.0／githu
 ## 步驟 0：決定角色、確認啟用與參數
 
 1. 從 `$ARGUMENTS` 取出目標與請求。第一個字是目標。
-2. 決定角色：目標是 `github`、`gitlab`、`cloudflare`、`woodpecker` 其中之一就是 `service-ops`，其餘當主機（`host-ops`）。
+2. 決定角色：目標是 `github`、`gitlab`、`cloudflare`、`woodpecker`、`jenkins`、`r2` 其中之一就是 `service-ops`，其餘當主機（`host-ops`）。
 3. 執行 `ldops status <角色>`：
    - 未啟用或設定有誤：把輸出的原因與啟用方式回報給 user，然後停下。**不要派工**。
    - 目標不在該角色的「可用」清單（停用或不存在）：另一個角色也查一次 `ldops status`。兩邊都找不到時，用 AskUserQuestion 列出兩邊的可用目標問 user 指的是哪個，**不要派工**。
@@ -101,7 +101,7 @@ Agent 會 `ldops run <plan-id>`。網關逐步檢查核准，執行後跑 verify
 
 ## 不要做的事
 
-- 不直接執行 `ssh`、`scp`、`gh`、`glab`、`woodpecker-cli`、`curl`，也不用其他方式碰主機或外部服務。
+- 不直接執行 `ssh`、`scp`、`gh`、`glab`、`woodpecker-cli`、`rclone`、`curl`，也不用其他方式碰主機或外部服務。
 - 不修改 Agent 回報的計畫，不自己寫計畫步驟。
 - 不在 user 回答之前執行 `ldops approve`，不核准 user 沒選的步驟。
 - 不把秘密值寫進計畫、對話或 scratchpad。秘密只放在 repo 外的秘密目錄（主機的 `<主機>.env`、外部服務的 `services.env`），由 user 管理。Agent 回報缺少某個秘密名稱時，請 user 自行加入後再重新產出計畫。

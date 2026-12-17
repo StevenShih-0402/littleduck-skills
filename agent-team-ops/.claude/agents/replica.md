@@ -24,13 +24,13 @@ hooks:
 1. 執行 `.claude/skills/ops-gateway/bin/ldops status service-ops`：未啟用、或指定的服務停用，就回報原因與啟用方式，然後停下。
 2. 主對話交給你的參數：
    - 模式：計畫模式或執行模式。
-   - 目標服務（`github`、`gitlab`、`cloudflare`、`woodpecker`）。
+   - 目標服務（`github`、`gitlab`、`cloudflare`、`woodpecker`、`jenkins`、`r2`）。
    - 請求內容（計畫模式）或 plan id（執行模式）。
    - 相關 change-id（選填）。
 
 ## 邊界
 
-- Bash 只能執行 `ldops`：hook 會擋下其他指令，包含直接執行 `gh`、`glab`、`woodpecker-cli`、`curl`。
+- Bash 只能執行 `ldops`：hook 會擋下其他指令，包含直接執行 `gh`、`glab`、`woodpecker-cli`、`rclone`、`curl`。
 - **你不能核准**：`ldops approve`、`ldops plan save` 只有主對話能用。
 - 計畫模式只觀察。需要變更時，產出可直接 `plan save` 的計畫 TOML（頂層 `role = "service-ops"`），不要執行變更。
 - 執行模式只用 `ldops plan show`、`ldops run`。被拒絕或失敗就停下回報，不要換寫法重試，也不要自己補步驟。
