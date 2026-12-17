@@ -282,18 +282,27 @@ def test_service_example_disabled_and_parses(project):
     config = load_role_config(project, "service-ops")
     # Assert
     assert config.enabled is False
-    assert {s.name for s in config.services} == {"github", "gitlab", "cloudflare", "woodpecker"}
+    assert {s.name for s in config.services} == {"github", "gitlab", "cloudflare", "woodpecker", "jenkins", "r2"}
+    assert not config.get_service("jenkins").enabled and not config.get_service("r2").enabled
     assert config.secrets.source == "dir"
 
 
 def test_service_example_loads_once_everything_is_enabled(project):
-    # Arrange：照文件啟用角色與四個服務
+    # Arrange：照文件啟用角色與六個服務
     text = SERVICE_EXAMPLE.read_text(encoding="utf-8").replace("enabled = false", "enabled = true")
     (project / "ops" / "service-ops.toml").write_text(text, encoding="utf-8")
     # Act
     config = load_role_config(project, "service-ops")
     # Assert
-    assert [s.name for s in config.enabled_services()] == ["github", "gitlab", "cloudflare", "woodpecker"]
+    assert [s.name for s in config.enabled_services()] == [
+        "github",
+        "gitlab",
+        "cloudflare",
+        "woodpecker",
+        "jenkins",
+        "r2",
+    ]
+    assert config.get_service("jenkins").jobs == ("myapp-ci", "deploy/myapp-production")
     assert config.get_service("cloudflare").token_env == "CLOUDFLARE_API_TOKEN"
 
 
@@ -395,3 +404,116 @@ def test_invalid_extra_mask_names_rejected(project, write_config, value):
     # Act / Assert
     with pytest.raises(ConfigError, match=re.escape("policy.extra_mask_names")):
         load_role_config(project, "host-ops")
+
+
+# ---------- 新服務：jenkins、r2 與 github 的 extra_repos／packages ----------
+
+NEW_SERVICES = """
+enabled = true
+project = "myapp"
+
+[services.github]
+enabled = true
+repo = "acme/code_city"
+extra_repos = ["acme/code_city-releases"]
+packages = ["acme/myapp", "acme/myapp/worker"]
+
+[services.jenkins]
+enabled = true
+url = "https://ci.example.com/jenkins/"
+jobs = ["mygo-ci", "deploy/mygo-production"]
+user_env = "JENKINS_USER"
+token_env = "JENKINS_TOKEN"
+
+[services.r2]
+enabled = true
+bucket = "site-backup"
+account_id = "0123456789abcdef0123456789abcdef"
+access_key_env = "R2_ACCESS_KEY_ID"
+secret_key_env = "R2_SECRET_ACCESS_KEY"
+"""
+
+
+def test_new_services_load_with_scope_and_credentials(project, write_config):
+    # Arrange
+    write_config(NEW_SERVICES, role="service-ops")
+    # Act
+    config = load_role_config(project, "service-ops")
+    github, jenkins, r2 = (config.get_service(n) for n in ("github", "jenkins", "r2"))
+    # Assert
+    assert github.repos == ("acme/code_city", "acme/code_city-releases")
+    assert github.packages == ("acme/myapp", "acme/myapp/worker")
+    assert (jenkins.scope, jenkins.jobs) == ("https://ci.example.com/jenkins", ("mygo-ci", "deploy/mygo-production"))
+    assert jenkins.credential_envs == ("JENKINS_TOKEN", "JENKINS_USER")
+    assert (r2.scope, r2.account_id) == ("site-backup", "0123456789abcdef0123456789abcdef")
+    assert r2.credential_envs == ("R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY")
+
+
+JENKINS_OK = (
+    'url = "https://ci.example.com"\njobs = ["mygo-ci"]\nuser_env = "JENKINS_USER"\ntoken_env = "JENKINS_TOKEN"\n'
+)
+R2_OK = (
+    'bucket = "site-backup"\naccount_id = "0123456789abcdef0123456789abcdef"\n'
+    'access_key_env = "R2_ACCESS_KEY_ID"\nsecret_key_env = "R2_SECRET_ACCESS_KEY"\n'
+)
+
+
+def _drop(body: str, field: str) -> str:
+    return "".join(line + "\n" for line in body.splitlines() if not line.startswith(field + " "))
+
+
+@pytest.mark.parametrize(
+    "body, field",
+    [
+        ("[services.jenkins]\nenabled = true\n" + _drop(JENKINS_OK, "token_env"), "services.jenkins.token_env"),
+        ("[services.jenkins]\nenabled = true\n" + _drop(JENKINS_OK, "user_env"), "services.jenkins.user_env"),
+        ("[services.jenkins]\nenabled = true\n" + _drop(JENKINS_OK, "jobs"), "services.jenkins.jobs"),
+        (
+            "[services.jenkins]\nenabled = true\n" + JENKINS_OK.replace("https://", "http://"),
+            "services.jenkins.url",
+        ),
+        (
+            "[services.jenkins]\nenabled = true\n" + JENKINS_OK.replace('["mygo-ci"]', '["../admin"]'),
+            "services.jenkins.jobs",
+        ),
+        ("[services.r2]\nenabled = true\n" + _drop(R2_OK, "account_id"), "services.r2.account_id"),
+        ("[services.r2]\nenabled = true\n" + _drop(R2_OK, "secret_key_env"), "services.r2.secret_key_env"),
+        (
+            "[services.r2]\nenabled = true\n" + R2_OK.replace('"R2_SECRET_ACCESS_KEY"', '"abc123-secret-value"'),
+            "services.r2.secret_key_env",
+        ),
+        ("[services.r2]\nenabled = true\n" + R2_OK.replace('"site-backup"', '"Bad_Bucket"'), "services.r2.bucket"),
+        (
+            '[services.github]\nenabled = true\nrepo = "acme/myapp"\nextra_repos = ["not a repo"]\n',
+            "services.github.extra_repos",
+        ),
+        (
+            '[services.github]\nenabled = true\nrepo = "acme/myapp"\npackages = ["myapp"]\n',
+            "services.github.packages",
+        ),
+    ],
+)
+def test_invalid_new_service_fields_rejected(project, write_config, body, field):
+    # Arrange
+    write_config('enabled = true\nproject = "myapp"\n' + body, role="service-ops")
+    # Act / Assert
+    with pytest.raises(ConfigError, match=re.escape(field)):
+        load_role_config(project, "service-ops")
+
+
+@pytest.mark.parametrize("name", ["jenkins", "r2"])
+def test_host_cannot_take_a_new_service_name(project, write_config, name):
+    # Arrange
+    write_config(f'enabled = true\nproject = "myapp"\n[hosts.{name}]\nenabled = true\nssh = "x"\napp_dir = "/srv/x"\n')
+    # Act / Assert
+    with pytest.raises(ConfigError, match="主機不能與外部服務同名"):
+        load_role_config(project, "host-ops")
+
+
+def test_github_without_extras_keeps_single_repo(project, write_config):
+    # Arrange
+    write_config(SERVICES, role="service-ops")
+    # Act
+    github = load_role_config(project, "service-ops").get_service("github")
+    # Assert
+    assert (github.repos, github.packages) == (("acme/myapp",), ())

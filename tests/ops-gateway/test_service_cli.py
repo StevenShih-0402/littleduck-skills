@@ -400,3 +400,70 @@ def test_read_refuses_positional_secret_value_without_echo(env, write_config, ca
     assert "stdin_secret" in captured.err
     assert literal not in captured.out + captured.err
     assert env["fakes"].calls() == []
+
+
+# ---------- doctor：jenkins 與 r2 ----------
+
+NEW_SERVICES = """
+[services.jenkins]
+enabled = true
+url = "https://ci.example.com"
+jobs = ["mygo-ci"]
+user_env = "JENKINS_USER"
+token_env = "JENKINS_TOKEN"
+
+[services.r2]
+enabled = true
+bucket = "site-backup"
+account_id = "0123456789abcdef0123456789abcdef"
+access_key_env = "R2_ACCESS_KEY_ID"
+secret_key_env = "R2_SECRET_ACCESS_KEY"
+"""
+
+
+@pytest.fixture
+def new_services(env, monkeypatch, write_config):
+    for name, value in (("JENKINS_USER", "u"), ("JENKINS_TOKEN", "t"), ("R2_ACCESS_KEY_ID", "k")):
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "s")
+    secrets = env["secrets"]
+    write_config(SERVICE_OPS + NEW_SERVICES + f'\n[secrets]\nsource = "dir"\npath = "{secrets}"\n', role="service-ops")
+    rclone = env["bin"] / "rclone"
+    rclone.write_text("#!/bin/sh\necho 'rclone v1.68.2'\n")
+    rclone.chmod(0o755)
+    return env
+
+
+def test_doctor_checks_rclone_for_r2(new_services, capsys):
+    # Arrange
+    (new_services["bin"] / "rclone").unlink()
+    # Act
+    code = main(["doctor"])
+    # Assert
+    out = capsys.readouterr().out
+    assert code != 0
+    assert "✗ r2：找得到 rclone" in out
+
+
+def test_doctor_reports_jenkins_builtin_client_without_java(new_services, capsys):
+    # Arrange / Act
+    code = main(["doctor"])
+    # Assert
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "✓ jenkins：使用網關內建的 API client" in out
+    assert "✓ jenkins：環境變數 JENKINS_USER 已設定" in out
+    assert "✓ r2：找得到 rclone（rclone v1.68.2）" in out
+    assert "java" not in out.lower()
+
+
+def test_doctor_reports_each_unset_credential(new_services, monkeypatch, capsys):
+    # Arrange
+    monkeypatch.delenv("R2_SECRET_ACCESS_KEY")
+    # Act
+    code = main(["doctor"])
+    # Assert
+    out = capsys.readouterr().out
+    assert code != 0
+    assert "✗ r2：環境變數 R2_SECRET_ACCESS_KEY 未設定" in out
+    assert "✓ r2：環境變數 R2_ACCESS_KEY_ID 已設定" in out

@@ -30,7 +30,7 @@ description: 外部服務操作角色（service-ops）的流程步驟：開工�
 主對話會給你以下參數：
 
 - 模式：計畫模式或執行模式。
-- 目標服務（`github`、`gitlab`、`cloudflare`、`woodpecker`，可多個）。
+- 目標服務（`github`、`gitlab`、`cloudflare`、`woodpecker`、`jenkins`、`r2`，可多個）。
 - 請求內容（計畫模式）或 plan id（執行模式）。
 - 相關 change-id（選填）。
 
@@ -46,13 +46,15 @@ description: 外部服務操作角色（service-ops）的流程步驟：開工�
 | gitlab | `references/gitlab.md` | `glab variable list`、`glab ci list` |
 | woodpecker | `references/woodpecker.md` | `woodpecker-cli repo secret ls`、`woodpecker-cli pipeline ls` |
 | cloudflare | `references/cloudflare.md` | `cf dns list` |
+| jenkins | `references/jenkins.md` | `jk job list`、`jk build log <job> last` |
+| r2 | `references/r2.md` | `rclone lsl db/`、`rclone size db/` |
 
 ```bash
 ldops read github -- gh secret list
 ldops secret check                 # services.env 與各服務上的 secret 名稱比對（不顯示值）
 ```
 
-- **不要帶 repo 或 zone**：`--repo`、`-R`、`--repository`、`--zone` 與 woodpecker 的 repo 位置參數都由網關依設定補上，自帶會被拒絕。
+- **不要帶 repo、zone、bucket 或 Jenkins 網址**：`--repo`、`-R`、`--repository`、`--zone`、`--url` 與 woodpecker 的 repo 位置參數都由網關依設定補上，自帶會被拒絕。唯一例外：github 設定了 `extra_repos` 時，`--repo` 可以選清單內的 repo。r2 的路徑只寫 bucket 內的相對路徑，jenkins 的 job 只能是設定的 `jobs`。
 - **被網關拒絕時不要換寫法重試**。`read` 拒絕 L1／L2 是正常的：把那一步寫進計畫。
 - 看到 `‹masked›` 就當成看不到，**不要嘗試還原**。
 
@@ -116,8 +118,8 @@ why = "Woodpecker 的部署 pipeline 需要 DEPLOY_KEY"
 
 ## 邊界
 
-- **只呼叫 `ldops`**：不直接執行 `gh`、`glab`、`woodpecker-cli`、`curl` 或其他程式，hook 也會擋下。不呼叫 `ldops approve`、`ldops plan save`。
-- **不自帶範圍**：repo、zone 一律由 `ops/service-ops.toml` 決定。
+- **只呼叫 `ldops`**：不直接執行 `gh`、`glab`、`woodpecker-cli`、`rclone`、`curl` 或其他程式，hook 也會擋下。不呼叫 `ldops approve`、`ldops plan save`。
+- **不自帶範圍**：repo、zone、bucket、Jenkins 網址與 job 一律由 `ops/service-ops.toml` 決定；`--repo` 只能選設定的 `extra_repos`。
 - **不改程式碼**：workflow 檔（`.github/workflows/`、`.woodpecker/`）、`.gitlab-ci.yml`、`ops/` 設定需要改時，回報給主對話，由開發 Agent 在 PR 裡改。
 
 ## 結束時回報

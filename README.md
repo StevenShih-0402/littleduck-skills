@@ -12,9 +12,9 @@
   - `draw-mermaid` — mermaid 圖表的選圖、畫法準則與渲染驗證（驗證腳本需要 docker）
   - `issue-architect` / `backend-processor` / `frontend-processor` / `issue-integrator` — 多 Agent 流程的提案（含執行驗證觀察點）、後端實作、前端實作（兩者可中斷接續、每項任務 WIP commit，附編輯後 lint hook）、整合（檢查與執行驗證含截圖觀察點／收尾開 PR／歸檔／模擬合併隊列並合併）。讀專案 `CLAUDE.md` 的「## agent-team 設定」支援 fullstack 與 single-side 兩種結構，隨兩種 agent-team kit 一起安裝
   - `custom-review` — 多 Agent 流程的 reviewer：PR 前對照 OpenSpec 規格審查需求／測試覆蓋與邏輯，PR 中評定內建 `/code-review`、`/security-review` 的發現，隨兩種 agent-team kit 一起安裝
-  - `ops-gateway` — 維運網關 `ldops`（Python 3.11 以上、只用標準庫）：主機與外部服務（GitHub、GitLab、Cloudflare 內建 client、Woodpecker）的指令分級（L0／L1／L2／禁止）與範圍限定、唯讀執行、環境變數與 secret 名稱比對、計畫收件與核准（L1 整批、L2 逐步、雜湊綁定、有效期、用過即失效）、秘密經 stdin 注入、執行與失敗回滾、輸出遮罩、repo 外的 JSONL 稽核紀錄；隨 `agent-team-ops` 一起安裝
+  - `ops-gateway` — 維運網關 `ldops`（Python 3.11 以上、只用標準庫）：主機與外部服務（GitHub 含 GHCR 與多 repo、GitLab、Woodpecker、Cloudflare 與 Jenkins 內建 client、R2 經 rclone）的指令分級（L0／L1／L2／禁止）與範圍限定、唯讀執行、環境變數與 secret 名稱比對、計畫收件與核准（L1 整批、L2 逐步、雜湊綁定、有效期、用過即失效）、秘密經 stdin 注入、執行與失敗回滾、輸出遮罩、repo 外的 JSONL 稽核紀錄；隨 `agent-team-ops` 一起安裝
   - `host-ops` — 正式環境主機操作角色的流程（計畫模式／執行模式）與 playbook（查問題、環境變數名稱比對、主機強化檢查、一般部署、首次佈署、更新設定）；隨 `agent-team-ops` 一起安裝
-  - `service-ops` — 外部服務操作角色（Replica）的流程（計畫模式／執行模式）與 GitHub、GitLab、Cloudflare、Woodpecker 的 reference（指令分級、網關補上的範圍、secret 以 `stdin_secret` 引用、計畫範例）；隨 `agent-team-ops` 一起安裝
+  - `service-ops` — 外部服務操作角色（Replica）的流程（計畫模式／執行模式）與 GitHub、GitLab、Cloudflare、Woodpecker、Jenkins、R2 的 reference（指令分級、網關補上的範圍、secret 以 `stdin_secret` 引用、計畫範例）；隨 `agent-team-ops` 一起安裝
 - `.claude/commands/` — `opsx` 等 slash 指令
 - `linear/` — Linear 回填模板（question / analyze / change）
 - `spec-sync/` — 規格同步閘門的設定檔格式與範例（專案放 `openspec/spec-sync.yaml` 才啟用）
@@ -161,14 +161,14 @@ source /path/to/littleduck-skills/completions/install.bash
 | Agent | 負責 | 設定檔 |
 |-------|------|--------|
 | Gin | 正式環境主機：容器、log、`.env`、部署 | `ops/host-ops.toml` |
-| Replica | GitHub、GitLab、Woodpecker 的 CI secret／變數與 pipeline，Cloudflare 的 DNS 記錄 | `ops/service-ops.toml` |
+| Replica | GitHub、GitLab、Woodpecker 的 CI secret／變數與 pipeline，GHCR 映像版本，Cloudflare 的 DNS 記錄，Jenkins 的 build，R2 的物件（備份檢查） | `ops/service-ops.toml` |
 
 - 讀取直接執行；重啟、部署、觸發 pipeline（L1）與上傳檔案、推送 `.env`、設定 secret、改 DNS（L2）要經 `/ops`：`/ops` 依目標派給 Gin 或 Replica 產出計畫 → 你核准（L1 整批、L2 逐步，Claude Code 會再跳一次原生權限提示）→ 網關執行，驗證失敗就回滾。
 
 1. 安裝：`install.sh agent-team-ops [目標專案路徑]`
 2. 在 `~/.ssh/config` 設好主機別名，確認 `ssh -o BatchMode=yes <別名> true` 能直接連上。
 3. 建立設定檔：主機用 `cp ops/host-ops.example.toml ops/host-ops.toml`，外部服務用 `cp ops/service-ops.example.toml ops/service-ops.toml`，依專案修改後設 `enabled = true`。設定檔只放別名、路徑、repo／zone 與環境變數名稱，不放秘密，可以進版控。
-4. 秘密值放在 repo 外的秘密目錄（設定檔 `[secrets]`）：推送 `.env` 用 `<主機>.env`，CI secret 用共用的 `services.env`。外部服務的 token 請只授權單一 repo／zone。
+4. 秘密值放在 repo 外的秘密目錄（設定檔 `[secrets]`）：推送 `.env` 用 `<主機>.env`，CI secret 用共用的 `services.env`。外部服務的 token 請只授權單一 repo／zone／bucket，Jenkins 帳號只給設定的 job 權限。
 5. 檢查：`.claude/skills/ops-gateway/bin/ldops doctor`
 6. 使用：`/ops production 部署 1.3.0`、`/ops github 新增 DEPLOY_KEY`
 

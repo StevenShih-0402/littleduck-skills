@@ -68,10 +68,10 @@ class DoctorCommand(Command):
             self._check(path is not None, f"{service.name}：找得到 {program}{suffix}")
         else:
             self.print(f"✓ {service.name}：使用網關內建的 API client，不需要外部 CLI")
-        if service.token_env:
-            token_set = bool(os.environ.get(service.token_env))
-            state = "已設定" if token_set else "未設定"
-            self._check(token_set, f"{service.name}：環境變數 {service.token_env} {state}")
+        for name in service.credential_envs:
+            is_set = bool(os.environ.get(name))
+            state = "已設定" if is_set else "未設定"
+            self._check(is_set, f"{service.name}：環境變數 {name} {state}")
 
     def _check_host(self, config: RoleConfig, host) -> None:
         has_ssh = shutil.which("ssh") is not None

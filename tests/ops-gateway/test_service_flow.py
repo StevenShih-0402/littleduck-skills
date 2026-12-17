@@ -631,3 +631,98 @@ def test_plan_with_in_scope_api_write_saved_as_l2(env, capsys):
     assert code == 0
     assert plan_id is not None
     assert "L2" in captured.out
+
+
+# ---------- jenkins ----------
+
+JENKINS_SECTION = """
+[services.jenkins]
+enabled = true
+url = "https://ci.example.com"
+jobs = ["mygo-production"]
+user_env = "JENKINS_USER"
+token_env = "JENKINS_TOKEN"
+"""
+
+
+@pytest.fixture
+def jenkins(env, monkeypatch, write_config):
+    from fake_jenkins import FakeJenkins
+
+    fake = FakeJenkins("ops-bot", "jenkins-token-value").start()
+    monkeypatch.setenv("LDOPS_JENKINS_API", fake.url)
+    monkeypatch.setenv("JENKINS_USER", "ops-bot")
+    monkeypatch.setenv("JENKINS_TOKEN", "jenkins-token-value")
+    secrets = env["secrets"]
+    write_config(
+        SERVICE_OPS + JENKINS_SECTION + f'\n[secrets]\nsource = "dir"\npath = "{secrets}"\n', role="service-ops"
+    )
+    yield fake
+    fake.stop()
+
+
+def test_jenkins_log_read_is_masked_and_audited(env, jenkins, capsys):
+    # Arrange
+    jenkins.respond("GET", "/job/mygo-production/lastBuild/consoleText", "deploy ok\npassword=hunter2\n")
+    # Act
+    code = main(["read", "jenkins", "--", "jk", "build", "log", "mygo-production", "last"])
+    out = capsys.readouterr().out
+    # Assert
+    assert code == 0
+    assert "deploy ok" in out and "hunter2" not in out
+    assert "jk build log mygo-production last" in state_text(env).replace('", "', " ")
+    assert "jenkins-token-value" not in state_text(env)
+
+
+def test_jenkins_trigger_refused_by_read(env, jenkins, capsys):
+    # Arrange / Act
+    code = main(["read", "jenkins", "--", "jk", "build", "trigger", "mygo-production"])
+    # Assert
+    assert code != 0
+    assert jenkins.requests == []
+
+
+def test_jenkins_trigger_runs_after_approval(env, jenkins, capsys):
+    # Arrange
+    jenkins.respond(
+        "POST", "/job/mygo-production/buildWithParameters", status=201, headers={"Location": "https://ci/queue/7/"}
+    )
+    jenkins.respond("GET", "/job/mygo-production/lastBuild/api/json", {"number": 8, "building": True})
+    text = """
+    role = "service-ops"
+
+    [[steps]]
+    id = "deploy"
+    target = "jenkins"
+    tier = "L1"
+    command = ["jk", "build", "trigger", "mygo-production", "--param", "IMAGE_TAG=1.3.0"]
+    verify = ["jk", "build", "show", "mygo-production", "last"]
+    """
+    code, plan_id, _ = save(env, text, capsys)
+    main(["approve", plan_id, "--tier", "L1"])
+    # Act
+    run = main(["run", plan_id])
+    # Assert
+    assert code == 0 and run == 0
+    posts = [r for r in jenkins.requests if r["method"] == "POST"]
+    assert [p["body"] for p in posts] == ["IMAGE_TAG=1.3.0"]
+    assert "jenkins-token-value" not in state_text(env)
+
+
+def test_jenkins_job_outside_list_rejected_by_plan_save(env, jenkins, capsys):
+    # Arrange
+    text = """
+    role = "service-ops"
+
+    [[steps]]
+    id = "deploy"
+    target = "jenkins"
+    tier = "L1"
+    command = ["jk", "build", "trigger", "other-job"]
+    verify = ["jk", "job", "list"]
+    """
+    # Act
+    code, plan_id, captured = save(env, text, capsys)
+    # Assert
+    assert code != 0 and plan_id is None
+    assert "mygo-production" in captured.out + captured.err

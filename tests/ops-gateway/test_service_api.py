@@ -2,6 +2,7 @@
 # gh api／glab api 的範圍與分級：越界端點、placeholder、--hostname 拒絕；白名單端點只帶唯讀旗標時 L0，其餘 L2。
 import pytest
 
+from ldops_gateway.config import ServiceConfig
 from ldops_gateway.service_api import GITHUB_API, GITLAB_API
 from ldops_gateway.tiers import Tier
 
@@ -142,3 +143,99 @@ def test_out_of_scope_endpoint_never_l0():
     result = GITHUB_API.classify(gh("repos/other/repo"), GH_REPO)
     # Assert
     assert result.tier is Tier.L2
+
+
+# ---------- 多 repo 與 GHCR package ----------
+
+MULTI = ServiceConfig(
+    name="github",
+    enabled=True,
+    repo="acme/code_city",
+    extra_repos=("acme/code_city-releases",),
+    packages=("acme/myapp", "acme/myapp/worker"),
+)
+
+
+def test_extra_repo_endpoint_is_accepted_and_l0():
+    # Arrange
+    argv = gh("repos/acme/code_city-releases/vulnerability-alerts")
+    # Act
+    problem = GITHUB_API.problem(argv, MULTI)
+    result = GITHUB_API.classify(argv, MULTI)
+    # Assert
+    assert problem == ""
+    assert result.tier is Tier.L0
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        gh("users/acme/packages/container/myapp"),
+        gh("users/acme/packages/container/myapp/versions", "--paginate"),
+        gh("orgs/acme/packages/container/myapp/versions/123", "--jq", ".metadata"),
+        gh("/users/Acme/packages/container/myapp%2fworker/versions"),
+        gh("users/acme/packages/container/myapp/versions?per_page=100", "-X", "GET"),
+    ],
+)
+def test_listed_package_reads_are_l0(argv):
+    # Arrange / Act
+    problem = GITHUB_API.problem(argv, MULTI)
+    result = GITHUB_API.classify(argv, MULTI)
+    # Assert
+    assert problem == ""
+    assert result.tier is Tier.L0
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        gh("-X", "DELETE", "orgs/acme/packages/container/myapp/versions/123"),
+        gh("users/acme/packages/container/myapp/versions/123", "--method=DELETE"),
+        gh("users/acme/packages/container/myapp/restore", "-X", "POST"),
+        gh("users/acme/packages/container/myapp/versions/123", "-X", "DELETE", "-f", "a=b"),
+    ],
+)
+def test_package_changes_are_l2(argv):
+    # Arrange / Act
+    result = GITHUB_API.classify(argv, MULTI)
+    # Assert
+    assert result.tier is Tier.L2
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        gh("-X", "DELETE", "users/acme/packages/container/myapp"),
+        gh("orgs/acme/packages/container/myapp%2Fworker", "--method", "delete"),
+    ],
+)
+def test_deleting_a_whole_package_is_forbidden(argv):
+    # Arrange / Act
+    result = GITHUB_API.classify(argv, MULTI)
+    # Assert
+    assert result.tier is Tier.FORBIDDEN
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        gh("users/acme/packages/container/other/versions"),
+        gh("users/evil/packages/container/myapp/versions"),
+        gh("users/acme/packages/npm/myapp/versions"),
+        gh("user/packages/container/myapp/versions"),
+    ],
+)
+def test_unlisted_package_is_a_problem(argv):
+    # Arrange / Act
+    problem = GITHUB_API.problem(argv, MULTI)
+    # Assert
+    assert "acme/myapp" in problem
+
+
+def test_packages_not_configured_keep_refusing_package_endpoints():
+    # Arrange
+    argv = gh("users/acme/packages/container/myapp/versions")
+    # Act
+    problem = GITHUB_API.problem(argv, GH_REPO)
+    # Assert
+    assert problem

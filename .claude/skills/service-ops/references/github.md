@@ -2,7 +2,7 @@
 
 > 依 `gh` 2.45.0 的 `--help` 撰寫。`ldops doctor` 會印出目前安裝的版本；版本差很多時以 `--help` 為準，比對不到的子指令一律 L2。
 
-- 範圍：網關在子指令之後補上 `--repo <設定的 repo>`，並設 `GH_REPO`。**不要**自帶 `--repo`／`-R`／`--org`／`--user`。
+- 範圍：網關在子指令之後補上 `--repo <設定的 repo>`，並設 `GH_REPO`。**不要**自帶 `--org`／`--user`；`--repo`／`-R` 只有在設定了 `extra_repos` 時可以帶，而且值必須是 `repo` 或 `extra_repos` 其中之一（例：`["gh", "run", "list", "--repo", "acme/code_city-releases"]`），其餘一律拒絕。不帶時照舊是主 repo。
 - 憑證：使用 `gh auth login` 的登入狀態；設定了 `token_env` 時，網關把該變數的值當成 `GH_TOKEN` 傳給 `gh`。
 - 秘密值：`gh secret set <名稱>` 未給 `--body` 時從 stdin 讀值，所以計畫寫 `stdin_secret = "<名稱>"` 即可。`--body`／`-b`／`--env-file`／`-f` 一律拒收；名稱之後多帶的位置參數會被當成秘密值拒收。
 
@@ -48,6 +48,39 @@
   - 範圍內但不在白名單的端點，例：`repos/<repo>/hooks`
 
 例：查 Dependabot alerts 是否開啟 → `ldops read github -- gh api repos/acme/myapp/vulnerability-alerts -i`（回 204 為開啟、404 為關閉）。
+
+設定了 `extra_repos` 時，`repos/<任一已設定的 repo>` 都適用上面的範圍與白名單。
+
+### GHCR 映像（`packages`）
+
+設定了 `packages = ["<owner>/<名稱>"]` 時，`gh api` 另外可以呼叫該 container package 的端點（`<owner>` 是使用者就用 `users/`，是組織就用 `orgs/`；名稱含 `/` 時寫成 `%2F`）：
+
+| argv | 分級 | 說明 |
+|------|------|------|
+| `["gh", "api", "users/<owner>/packages/container/<名稱>"]` | L0 | package 本身 |
+| `["gh", "api", "users/<owner>/packages/container/<名稱>/versions", "--paginate"]` | L0 | 所有版本（tag 在 `metadata.container.tags`） |
+| `["gh", "api", "users/<owner>/packages/container/<名稱>/versions/<version-id>"]` | L0 | 單一版本 |
+| `["gh", "api", "-X", "DELETE", "users/<owner>/packages/container/<名稱>/versions/<version-id>"]` | L2 | 刪除單一版本 |
+| `["gh", "api", "-X", "DELETE", "users/<owner>/packages/container/<名稱>"]` | 禁止 | 會刪除整個 package |
+
+清單外的 package、`user/packages/…`（目前登入者）與 container 以外的 package 類型一律拒絕。token 需要 `read:packages`，要刪版本時再加 `delete:packages`。
+
+### 計畫範例：刪除一個舊的映像版本
+
+```toml
+role = "service-ops"
+
+[[steps]]
+id = "rm-image"
+target = "github"
+tier = "L2"
+command = ["gh", "api", "-X", "DELETE", "users/acme/packages/container/myapp/versions/123456"]
+diff = "刪除 ghcr.io/acme/myapp 的版本 123456（tag 0.9.0）"
+verify = ["gh", "api", "users/acme/packages/container/myapp/versions"]
+rollback = "none"
+rollback_note = "GHCR 版本刪除後 30 天內只能由 user 在 GitHub 網頁還原"
+why = "清掉不再使用的舊映像"
+```
 
 ## 計畫範例：新增 Actions secret
 
