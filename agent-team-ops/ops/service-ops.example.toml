@@ -13,6 +13,8 @@ approval_ttl_minutes = 30          # 核准後幾分鐘內要執行；過期要�
 enabled = true
 repo = "acme/myapp"                # owner/name
 # token_env = "GH_TOKEN_MYAPP"     # 選填：fine-grained token，只授權這個 repo 的 Secrets 與 Actions
+# extra_repos = ["acme/myapp-releases"]  # 選填：--repo 可以另外選這些 repo（不帶 --repo 時仍是 repo）
+# packages = ["acme/myapp"]        # 選填：GHCR 的 container package（owner/名稱）；token 需要 read:packages，刪版本另需 delete:packages
 
 [services.gitlab]                  # 需要 glab（glab auth login，或設定 token_env）
 enabled = false
@@ -28,6 +30,20 @@ token_env = "CLOUDFLARE_API_TOKEN" # 必填：只授權這個 zone 的 DNS:Edit
 enabled = false
 repo = "acme/myapp"
 # token_env = "WOODPECKER_TOKEN_MYAPP"
+
+[services.jenkins]                 # 由網關內建 REST client 操作，不需要 Java 或 jenkins-cli.jar
+enabled = false
+url = "https://ci.example.com"     # 只接受 https
+jobs = ["myapp-ci", "deploy/myapp-production"]  # 只能查看與觸發這些 job（資料夾以 / 分隔）
+user_env = "JENKINS_USER"          # 必填：Jenkins 帳號（建議專用帳號，只給這些 job 的 Read／Build／Cancel）
+token_env = "JENKINS_TOKEN"        # 必填：該帳號的 API token
+
+[services.r2]                      # 需要 rclone；remote 由網關以環境變數組出，不讀你的 rclone.conf
+enabled = false
+bucket = "myapp-backup"            # 只能操作這個 bucket
+account_id = "0123456789abcdef0123456789abcdef"  # Cloudflare 帳號 ID（不是秘密）
+access_key_env = "R2_ACCESS_KEY_ID"          # 必填：R2 API token 的 Access Key ID（建立時只授權這個 bucket）
+secret_key_env = "R2_SECRET_ACCESS_KEY"      # 必填：R2 API token 的 Secret Access Key
 
 [secrets]
 source = "dir"                       # 秘密值的來源：repo 外的目錄（目前只支援 dir）

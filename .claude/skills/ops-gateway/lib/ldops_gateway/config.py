@@ -11,10 +11,17 @@ from .hostpaths import is_denied_path, is_inside, resolve_path
 from .masking import is_sensitive_name
 
 ROLES = ("host-ops", "service-ops")
-# 支援的外部服務與各自的範圍欄位：repo（owner/name，GitLab 可多層群組）或 zone（網域）
-SERVICE_SCOPES = {"github": "repo", "gitlab": "repo", "cloudflare": "zone", "woodpecker": "repo"}
-# 這些服務一定要 token_env（其餘可用 CLI 的登入狀態）
-_TOKEN_REQUIRED = {"cloudflare"}
+# 支援的外部服務與各自的範圍欄位：repo（owner/name，GitLab 可多層群組）、zone（網域）、url（Jenkins）或 bucket（R2）
+SERVICE_SCOPES = {
+    "github": "repo",
+    "gitlab": "repo",
+    "cloudflare": "zone",
+    "woodpecker": "repo",
+    "jenkins": "url",
+    "r2": "bucket",
+}
+# 這些服務一定要 token_env（其餘可用 CLI 的登入狀態；r2 改用 access_key_env／secret_key_env）
+_TOKEN_REQUIRED = {"cloudflare", "jenkins"}
 
 _PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 # ssh 只接受 ~/.ssh/config 的 Host 別名：不含 @、/、空白，不以 - 開頭（避免被當成 ssh 選項）
@@ -24,6 +31,18 @@ _MASK_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _CONTAINER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+$")
 _ZONE_RE = re.compile(r"^(?=.{1,253}$)([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$")
+# Jenkins 只接受 https；主機名稱後可帶埠號與路徑（例：https://ci.example.com/jenkins）
+_URL_RE = re.compile(r"^https://[A-Za-z0-9.-]+(:\d{1,5})?(/[A-Za-z0-9._~-]+)*/?$")
+_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$")
+_ACCOUNT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+# Jenkins job：資料夾以 / 分隔，每段不能是 . 或 ..
+_JOB_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")
+_SCOPE_PATTERNS = {
+    "repo": (_REPO_RE, "owner/name"),
+    "zone": (_ZONE_RE, "example.com"),
+    "url": (_URL_RE, "https://ci.example.com"),
+    "bucket": (_BUCKET_RE, "site-backup（小寫英數與連字號）"),
+}
 
 
 class ConfigError(Exception):
@@ -85,10 +104,33 @@ class ServiceConfig:
     repo: str = ""
     zone: str = ""
     token_env: str = ""
+    # github：額外允許的 repo 與 GHCR 的 container package（owner/name）
+    extra_repos: tuple[str, ...] = ()
+    packages: tuple[str, ...] = ()
+    # jenkins：伺服器網址、允許的 job、帳號的環境變數名稱
+    url: str = ""
+    jobs: tuple[str, ...] = ()
+    user_env: str = ""
+    # r2：bucket、Cloudflare 帳號 ID 與 S3 金鑰的環境變數名稱
+    bucket: str = ""
+    account_id: str = ""
+    access_key_env: str = ""
+    secret_key_env: str = ""
 
     @property
     def scope(self) -> str:
-        return self.zone if SERVICE_SCOPES[self.name] == "zone" else self.repo
+        return getattr(self, SERVICE_SCOPES[self.name])
+
+    @property
+    def repos(self) -> tuple[str, ...]:
+        """可操作的 repo：主 repo 在前，其後是 extra_repos。"""
+        return (self.repo, *self.extra_repos) if self.repo else ()
+
+    @property
+    def credential_envs(self) -> tuple[str, ...]:
+        """這個服務用到的所有憑證環境變數名稱（doctor 與 preflight 檢查用）。"""
+        names = (self.token_env, self.user_env, self.access_key_env, self.secret_key_env)
+        return tuple(n for n in names if n)
 
 
 @dataclass(frozen=True)
@@ -206,15 +248,54 @@ class _RoleConfigParser:
             return ServiceConfig(name=name, enabled=False)
         scope_field = SERVICE_SCOPES[name]
         scope = self._str(raw, scope_field, f"{key}.{scope_field}")
-        pattern, example = (_ZONE_RE, "example.com") if scope_field == "zone" else (_REPO_RE, "owner/name")
+        pattern, example = _SCOPE_PATTERNS[scope_field]
         if not pattern.match(scope):
             raise ConfigError(f"{key}.{scope_field} 必填，格式如 {example}：{scope!r}")
-        token_env = self._str(raw, "token_env", f"{key}.token_env")
-        if token_env and not _ENV_NAME_RE.match(token_env):
-            raise ConfigError(f"{key}.token_env 只能寫環境變數名稱（大寫英數與底線），不能寫 token 本身")
-        if name in _TOKEN_REQUIRED and not token_env:
-            raise ConfigError(f"{key}.token_env 必填（存放 API token 的環境變數名稱）")
-        return ServiceConfig(name=name, enabled=True, token_env=token_env, **{scope_field: scope})
+        if scope_field == "url":
+            scope = scope.rstrip("/")
+        token_env = self._env_name(raw, "token_env", key, required=name in _TOKEN_REQUIRED)
+        extras = {"github": self._github_fields, "jenkins": self._jenkins_fields, "r2": self._r2_fields}.get(name)
+        fields = extras(raw, key) if extras else {}
+        return ServiceConfig(name=name, enabled=True, token_env=token_env, **{scope_field: scope}, **fields)
+
+    def _github_fields(self, raw: dict, key: str) -> dict:
+        extra_repos = self._str_list(raw, "extra_repos", f"{key}.extra_repos")
+        bad = next((r for r in extra_repos if not _REPO_RE.match(r)), None)
+        if bad is not None:
+            raise ConfigError(f"{key}.extra_repos 每一項都必須是 owner/name：{bad!r}")
+        packages = self._str_list(raw, "packages", f"{key}.packages")
+        bad = next((p for p in packages if not _REPO_RE.match(p)), None)
+        if bad is not None:
+            raise ConfigError(f"{key}.packages 每一項都必須是 owner/package（GHCR 的擁有者與名稱）：{bad!r}")
+        return {"extra_repos": tuple(extra_repos), "packages": tuple(packages)}
+
+    def _jenkins_fields(self, raw: dict, key: str) -> dict:
+        jobs = self._str_list(raw, "jobs", f"{key}.jobs")
+        if not jobs:
+            raise ConfigError(f"{key}.jobs 必填：列出 Agent 可以查看與觸發的 job")
+        bad = next((j for j in jobs if not all(_JOB_SEGMENT_RE.match(s) for s in j.split("/"))), None)
+        if bad is not None:
+            raise ConfigError(f"{key}.jobs 只能是 job 名稱（資料夾以 / 分隔，不能有 . 或 ..）：{bad!r}")
+        return {"jobs": tuple(jobs), "user_env": self._env_name(raw, "user_env", key, required=True)}
+
+    def _r2_fields(self, raw: dict, key: str) -> dict:
+        account_id = self._str(raw, "account_id", f"{key}.account_id")
+        if not _ACCOUNT_ID_RE.match(account_id):
+            raise ConfigError(f"{key}.account_id 必填，為 Cloudflare 帳號 ID（32 位小寫十六進位）")
+        return {
+            "account_id": account_id,
+            "access_key_env": self._env_name(raw, "access_key_env", key, required=True),
+            "secret_key_env": self._env_name(raw, "secret_key_env", key, required=True),
+        }
+
+    def _env_name(self, raw: dict, name: str, key: str, required: bool = False) -> str:
+        """憑證欄位只能寫環境變數名稱；required 時不能留空。"""
+        value = self._str(raw, name, f"{key}.{name}")
+        if value and not _ENV_NAME_RE.match(value):
+            raise ConfigError(f"{key}.{name} 只能寫環境變數名稱（大寫英數與底線），不能寫 token 本身")
+        if required and not value:
+            raise ConfigError(f"{key}.{name} 必填（存放憑證的環境變數名稱）")
+        return value
 
     def _parse_host(self, name: str, raw) -> HostConfig:
         key = f"hosts.{name}"

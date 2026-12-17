@@ -1,5 +1,5 @@
 # .claude/skills/ops-gateway/lib/ldops_gateway/services.py
-# 外部服務目標（GitHub、GitLab、Woodpecker、Cloudflare）：各服務以規則表分級，網關補上設定的範圍參數（自帶即拒絕），秘密值只能經 stdin 注入。
+# 外部服務目標（GitHub、GitLab、Woodpecker、Cloudflare、Jenkins、R2）：各服務以規則表分級，網關補上設定的範圍參數（自帶即拒絕），秘密值只能經 stdin 注入。
 import os
 import re
 from collections.abc import Callable
@@ -56,6 +56,7 @@ class ServiceTarget(Target):
     rules: tuple[Rule, ...] = ()
     supported_note = ""  # 非空時，比對不到規則的指令視為不支援
     api_policy: ApiPolicy | None = None  # 有設定時，<program> api 改由它檢查範圍與分級
+    builtin_client = False  # True 時由網關內建 client 執行，不需要外部 CLI
 
     def __init__(self, service: ServiceConfig, extra_l2: tuple[str, ...] = ()):
         self.service = service
@@ -69,7 +70,7 @@ class ServiceTarget(Target):
         if rule is not None and rule.tier is FORBIDDEN:
             return Classification(FORBIDDEN, rule.reason)
         if self._is_api(argv):
-            result = self.api_policy.classify(argv, self.service.scope)
+            result = self.api_policy.classify(argv, self.service)
         elif rule is None:
             result = unmatched(argv)
         elif len(self.positionals(argv, rule)) < rule.min_positionals:
@@ -96,7 +97,7 @@ class ServiceTarget(Target):
         if option:
             return f"範圍由設定檔決定（{self.service.scope}），不能自帶 {option}"
         if self._is_api(argv):
-            return self.api_policy.problem(argv, self.service.scope)
+            return self.api_policy.problem(argv, self.service)
         rule = self.match(argv)
         if rule is None and self.supported_note:
             return self.supported_note
@@ -177,10 +178,14 @@ class ServiceTarget(Target):
             env[self.token_variable] = os.environ[token_env]
         return env
 
+    def environment_for(self, argv: list[str]) -> dict[str, str]:
+        """執行這個指令時帶入的環境變數；預設與 argv 無關。"""
+        return self.environment()
+
     def preflight(self) -> str:
-        token_env = self.service.token_env
-        if token_env and not os.environ.get(token_env):
-            return f"環境變數 {token_env} 未設定（{self.name} 的 token_env）"
+        missing = next((name for name in self.service.credential_envs if not os.environ.get(name)), None)
+        if missing:
+            return f"環境變數 {missing} 未設定（{self.name} 的憑證）"
         return ""
 
     def runner(self) -> Runner:
@@ -188,7 +193,7 @@ class ServiceTarget(Target):
 
     def run(self, argv: list[str], stdin_data: bytes | None = None) -> tuple[RunResult, list[str]]:
         executed = self.prepare(argv)
-        return self.runner().run(executed, extra_env=self.environment(), stdin_data=stdin_data), executed
+        return self.runner().run(executed, extra_env=self.environment_for(argv), stdin_data=stdin_data), executed
 
     def digest_fields(self) -> dict:
         return {"name": self.name, "scope": self.service.scope, "token_env": self.service.token_env}
@@ -284,6 +289,46 @@ class GithubService(ServiceTarget):
     def environment(self) -> dict[str, str]:
         # GH_REPO 讓 gh api 這類不吃 --repo 的指令也以設定的 repo 為預設
         return {"GH_REPO": self.service.repo, **super().environment()}
+
+    # ---------- extra_repos：--repo 只能選設定的 repo ----------
+
+    def problem(self, argv: list[str]) -> str:
+        chosen = self._repo_choice(argv)
+        if chosen is None:
+            return super().problem(argv)
+        if not chosen:
+            return f"範圍由設定檔決定，--repo／-R 只能是其中之一：{'、'.join(self.service.repos)}"
+        return super().problem(_without_repo(argv))
+
+    def classify(self, argv: list[str]) -> Classification:
+        return super().classify(_without_repo(argv) if self._repo_choice(argv) else argv)
+
+    def prepare(self, argv: list[str]) -> list[str]:
+        # 已選定清單內的 repo 就照原樣執行，不再補主 repo
+        return list(argv) if self._repo_choice(argv) else super().prepare(argv)
+
+    def environment_for(self, argv: list[str]) -> dict[str, str]:
+        return {**self.environment(), "GH_REPO": self._repo_choice(argv) or self.service.repo}
+
+    def digest_fields(self) -> dict:
+        fields = super().digest_fields()
+        # 只在有設定時加入，未設定的服務雜湊與先前版本相同（既有核准不失效）
+        if self.service.extra_repos:
+            fields["extra_repos"] = list(self.service.extra_repos)
+        if self.service.packages:
+            fields["packages"] = list(self.service.packages)
+        return fields
+
+    def _repo_choice(self, argv: list[str]) -> str | None:
+        """設定了 extra_repos 且 argv 帶 --repo／-R 時：值在清單內回傳該 repo，不合規回傳空字串；其餘回傳 None。"""
+        if not self.service.extra_repos or argv[:1] != [self.program]:
+            return None
+        values = _repo_values(argv)
+        if not values:
+            return None
+        if len(values) != 1 or not values[0]:
+            return ""
+        return next((r for r in self.service.repos if r.lower() == values[0].lower()), "")
 
 
 class GitlabService(ServiceTarget):
@@ -398,6 +443,7 @@ class CloudflareService(ServiceTarget):
     """Cloudflare：由網關內建 client 執行（不經外部 CLI），zone 由設定決定。"""
 
     program = "cf"
+    builtin_client = True
     scope_options = ("--zone", "--zone-id")
     rules = (
         _r("dns list", L0, "列出 DNS 記錄", scope=SCOPE_NONE),
@@ -417,15 +463,245 @@ class CloudflareService(ServiceTarget):
         return CloudflareRunner(self.service.zone, token).run(argv), list(argv)
 
 
+class JenkinsService(ServiceTarget):
+    """Jenkins：由網關內建 REST client 執行（不需要 Java），只能碰設定的 jobs；伺服器網址由設定決定。"""
+
+    program = "jk"
+    builtin_client = True
+    scope_options = ("--url", "--server")
+    value_options = ("--param",)
+    rules = (
+        _r("job list", L0, "列出設定的 job 與最新 build", scope=SCOPE_NONE, max_positionals=0),
+        _r(
+            "build list",
+            L0,
+            "列出 job 的 build",
+            scope=SCOPE_NONE,
+            max_positionals=1,
+            min_positionals=1,
+            missing_reason="jk build list 需指定 job",
+        ),
+        _r(
+            "build show",
+            L0,
+            "檢視 build 結果",
+            scope=SCOPE_NONE,
+            max_positionals=2,
+            min_positionals=1,
+            missing_reason="jk build show 需指定 job",
+        ),
+        _r(
+            "build log",
+            L0,
+            "讀取 console log（輸出經遮罩並截斷）",
+            scope=SCOPE_NONE,
+            max_positionals=2,
+            min_positionals=2,
+            missing_reason="jk build log 需指定 job 與 build 編號（或 last）",
+        ),
+        _r(
+            "build trigger",
+            L1,
+            "觸發 job，可重複執行",
+            scope=SCOPE_NONE,
+            max_positionals=1,
+            min_positionals=1,
+            missing_reason="jk build trigger 需指定 job",
+        ),
+        _r(
+            "build stop",
+            L2,
+            "停止執行中的 build",
+            scope=SCOPE_NONE,
+            max_positionals=2,
+            min_positionals=2,
+            missing_reason="jk build stop 需指定 job 與 build 編號",
+        ),
+        _r("job delete", FORBIDDEN, "刪除 job 會移除整個 job 與建置紀錄", scope=SCOPE_NONE),
+    )
+    supported_note = "jk 只支援 job list、build list|show|log|trigger|stop（credentials 不提供）"
+
+    def problem(self, argv: list[str]) -> str:
+        problem = super().problem(argv)
+        rule = self.match(argv)
+        if problem or rule is None or rule.tier is FORBIDDEN:
+            return problem
+        positionals = self.positionals(argv, rule)
+        if positionals and positionals[0] not in self.service.jobs:
+            return f"範圍由設定檔決定，job 只能是 {'、'.join(self.service.jobs)}：{positionals[0]}"
+        build = positionals[1] if len(positionals) > 1 else "last"
+        if not (build == "last" or build.isdigit()):
+            return f"build 只能是編號或 last：{build}"
+        return ""
+
+    def environment(self) -> dict[str, str]:
+        return {}
+
+    def run(self, argv: list[str], stdin_data: bytes | None = None) -> tuple[RunResult, list[str]]:
+        from .jenkins import JenkinsRunner
+
+        user = os.environ.get(self.service.user_env, "")
+        token = os.environ.get(self.service.token_env, "")
+        return JenkinsRunner(self.service.url, self.service.jobs, user, token).run(argv), list(argv)
+
+    def digest_fields(self) -> dict:
+        return {**super().digest_fields(), "jobs": list(self.service.jobs), "user_env": self.service.user_env}
+
+
+R2_REMOTE = "ldops_r2"  # 只存在於環境變數的 rclone remote（不讀使用者的 rclone.conf）
+_R2_ENV_PREFIX = "RCLONE_CONFIG_LDOPS_R2_"
+_R2_VALUE_OPTIONS = ("--max-depth", "--include", "--exclude")
+# 列表類（L0）指令可帶的旗標；其他旗標會讓分級調為 L2
+_R2_READ_OPTIONS = frozenset(
+    {*_R2_VALUE_OPTIONS, "-R", "--recursive", "--human-readable", "--files-only", "--dirs-only", "--json"}
+)
+# 沒有指定路徑就會作用在整個 bucket 的指令
+_R2_WHOLE_BUCKET = ("delete", "rmdir", "rmdirs")
+
+
+class R2Service(ServiceTarget):
+    """Cloudflare R2：以 rclone 操作設定的 bucket；remote 由網關以環境變數組出，Agent 只寫 bucket 內的相對路徑。"""
+
+    program = "rclone"
+    scope_options = ("--config",)
+    value_options = _R2_VALUE_OPTIONS
+    rules = (
+        _r("ls", L0, "列出物件", scope=SCOPE_NONE, max_positionals=1),
+        _r("lsl", L0, "列出物件與大小、時間", scope=SCOPE_NONE, max_positionals=1),
+        _r("lsf", L0, "列出物件名稱", scope=SCOPE_NONE, max_positionals=1),
+        _r("lsjson", L0, "以 JSON 列出物件", scope=SCOPE_NONE, max_positionals=1),
+        _r("size", L0, "計算物件數量與總大小", scope=SCOPE_NONE, max_positionals=1),
+        _r(
+            "deletefile",
+            L2,
+            "刪除單一物件",
+            scope=SCOPE_NONE,
+            max_positionals=1,
+            min_positionals=1,
+            missing_reason="rclone deletefile 需指定物件路徑",
+        ),
+        _r(
+            "delete",
+            L2,
+            "刪除路徑下的物件",
+            scope=SCOPE_NONE,
+            max_positionals=1,
+            min_positionals=1,
+            missing_reason="rclone delete 需指定路徑",
+        ),
+        _r("purge", FORBIDDEN, "rclone purge 會刪除整個路徑與其下所有物件", scope=SCOPE_NONE),
+    )
+
+    def classify(self, argv: list[str]) -> Classification:
+        sub = argv[1] if argv[:1] == [self.program] and len(argv) > 1 else ""
+        if sub in _R2_WHOLE_BUCKET and all(_is_bucket_root(p) for p in self._paths(argv)):
+            return Classification(FORBIDDEN, f"rclone {sub} 沒有指定路徑，會作用在整個 bucket（{self.service.bucket}）")
+        result = super().classify(argv)
+        option = self._non_read_option(argv)
+        if result.tier is L0 and option:
+            return Classification(L2, f"rclone {sub} 帶了非唯讀旗標 {option}")
+        return result
+
+    def problem(self, argv: list[str]) -> str:
+        problem = super().problem(argv)
+        if problem:
+            return problem
+        if len(argv) < 2:
+            return "rclone 需要子指令（例：rclone lsl db/）"
+        option = next((t for t in argv[2:] if t.startswith("--s3-")), None)
+        if option:
+            return f"範圍由設定檔決定（{self.service.bucket}），不能自帶 {option.split('=', 1)[0]}"
+        bad = next((p for p in self._paths(argv) if not _is_bucket_path(p)), None)
+        if bad is not None:
+            return f"範圍由設定檔決定，路徑只能是 bucket（{self.service.bucket}）內的相對路徑：{bad}"
+        return ""
+
+    def prepare(self, argv: list[str]) -> list[str]:
+        out, skip, replaced = list(argv[:2]), False, False
+        for token in argv[2:]:
+            if skip:
+                skip = False
+                out.append(token)
+            elif token.startswith("-"):
+                skip = token in self.value_options
+                out.append(token)
+            else:
+                out.append(self._remote_path(token))
+                replaced = True
+        if not replaced and self.match(argv) is not None:
+            out.insert(2, self._remote_path(""))
+        return out
+
+    def environment(self) -> dict[str, str]:
+        service = self.service
+        return {
+            "RCLONE_CONFIG": "/dev/null",
+            f"{_R2_ENV_PREFIX}TYPE": "s3",
+            f"{_R2_ENV_PREFIX}PROVIDER": "Cloudflare",
+            f"{_R2_ENV_PREFIX}ENDPOINT": f"https://{service.account_id}.r2.cloudflarestorage.com",
+            f"{_R2_ENV_PREFIX}ACCESS_KEY_ID": os.environ.get(service.access_key_env, ""),
+            f"{_R2_ENV_PREFIX}SECRET_ACCESS_KEY": os.environ.get(service.secret_key_env, ""),
+        }
+
+    def digest_fields(self) -> dict:
+        service = self.service
+        return {
+            "name": self.name,
+            "scope": service.bucket,
+            "account_id": service.account_id,
+            "access_key_env": service.access_key_env,
+            "secret_key_env": service.secret_key_env,
+        }
+
+    def _paths(self, argv: list[str]) -> list[str]:
+        out, skip = [], False
+        for token in argv[2:]:
+            if skip:
+                skip = False
+            elif token.startswith("-"):
+                skip = token in self.value_options
+            else:
+                out.append(token)
+        return out
+
+    def _non_read_option(self, argv: list[str]) -> str:
+        skip = False
+        for token in argv[2:]:
+            if skip:
+                skip = False
+                continue
+            if token.startswith("-"):
+                name = token.split("=", 1)[0]
+                if name not in _R2_READ_OPTIONS:
+                    return name
+                skip = token in self.value_options
+        return ""
+
+    def _remote_path(self, path: str) -> str:
+        base = f"{R2_REMOTE}:{self.service.bucket}"
+        return base if _is_bucket_root(path) else f"{base}/{path}"
+
+
+def _is_bucket_root(path: str) -> bool:
+    return path.strip("/") in ("", ".")
+
+
+def _is_bucket_path(path: str) -> bool:
+    """bucket 內的相對路徑：不含 remote（:）、不以 / 開頭、沒有 .. 區段。"""
+    return ":" not in path and not path.startswith("/") and ".." not in path.split("/")
+
+
 SERVICE_CLASSES: dict[str, type[ServiceTarget]] = {
     "github": GithubService,
     "gitlab": GitlabService,
     "woodpecker": WoodpeckerService,
     "cloudflare": CloudflareService,
+    "jenkins": JenkinsService,
+    "r2": R2Service,
 }
 
-# 需要外部 CLI 的服務（doctor 檢查用）；cloudflare 用內建 client
-SERVICE_PROGRAMS = {name: cls.program for name, cls in SERVICE_CLASSES.items() if name != "cloudflare"}
+# 需要外部 CLI 的服務（doctor 檢查用）；cloudflare 與 jenkins 用網關內建的 client
+SERVICE_PROGRAMS = {name: cls.program for name, cls in SERVICE_CLASSES.items() if not cls.builtin_client}
 # 會存放 secret 的服務（secret check 用）與列出名稱的唯讀指令
 SECRET_LIST_COMMANDS = {
     "github": ["gh", "secret", "list"],
@@ -451,6 +727,34 @@ def find_option(argv: list[str], names: tuple[str, ...]) -> tuple[bool, str | No
             if not name.startswith("--") and not token.startswith("--") and token.startswith(name) and len(token) > 2:
                 return True, token[len(name) :]
     return False, None
+
+
+def _repo_values(argv: list[str]) -> list[str | None]:
+    """argv 中每一個 --repo／-R 的值（--repo x、--repo=x、-R x、-Rx）；沒帶值時為 None。"""
+    values: list[str | None] = []
+    for i, token in enumerate(argv):
+        if token == "--":
+            break
+        if token in ("--repo", "-R"):
+            values.append(argv[i + 1] if i + 1 < len(argv) else None)
+        elif token.startswith("--repo="):
+            values.append(token[len("--repo=") :])
+        elif token.startswith("-R") and len(token) > 2:
+            values.append(token[2:])
+    return values
+
+
+def _without_repo(argv: list[str]) -> list[str]:
+    """去掉 --repo／-R 與它的值（分級與範圍檢查改看其餘參數）。"""
+    out, skip = [], False
+    for token in argv:
+        if skip:
+            skip = False
+        elif token in ("--repo", "-R"):
+            skip = True
+        elif not (token.startswith("--repo=") or (token.startswith("-R") and len(token) > 2)):
+            out.append(token)
+    return out
 
 
 def _leading_words(argv: list[str]) -> int:

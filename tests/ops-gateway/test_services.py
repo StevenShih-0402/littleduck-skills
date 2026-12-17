@@ -396,3 +396,275 @@ def test_missing_token_reported_by_preflight(monkeypatch):
     problem = target(CLOUDFLARE).preflight()
     # Assert
     assert "CF_TOKEN" in problem
+
+
+# ---------- github：extra_repos ----------
+
+MULTI_REPO = ServiceConfig(name="github", enabled=True, repo="acme/code_city", extra_repos=("acme/code_city-releases",))
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["gh", "run", "list", "--repo", "acme/code_city-releases"],
+        ["gh", "run", "list", "-R", "acme/code_city-releases"],
+        ["gh", "run", "list", "--repo=acme/code_city-releases"],
+        ["gh", "pr", "list", "-R", "acme/code_city"],
+    ],
+)
+def test_listed_repo_is_kept_and_not_added_again(argv):
+    # Arrange
+    service = target(MULTI_REPO)
+    # Act
+    problem = service.problem(argv)
+    tier = service.classify(argv).tier
+    prepared = service.prepare(argv)
+    # Assert
+    assert problem == ""
+    assert tier is Tier.L0
+    assert prepared == argv
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["gh", "run", "list", "-R", "acme/other"],
+        ["gh", "run", "list", "--repo", "acme/code_city-releases", "--repo", "acme/other"],
+        ["gh", "run", "list", "--repo"],
+    ],
+)
+def test_repo_outside_the_list_is_a_problem(argv):
+    # Arrange / Act
+    problem = target(MULTI_REPO).problem(argv)
+    # Assert
+    assert "acme/code_city-releases" in problem
+
+
+def test_default_repo_still_added_with_extra_repos():
+    # Arrange / Act
+    argv = target(MULTI_REPO).prepare(["gh", "run", "list"])
+    # Assert
+    assert argv == ["gh", "run", "list", "--repo", "acme/code_city"]
+
+
+def test_repo_flag_still_refused_without_extra_repos():
+    # Arrange / Act
+    problem = target(GITHUB).problem(["gh", "run", "list", "--repo", "acme/myapp"])
+    # Assert
+    assert problem
+
+
+def test_selected_repo_becomes_gh_repo(monkeypatch):
+    # Arrange
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    service = target(MULTI_REPO)
+    # Act
+    selected = service.environment_for(["gh", "run", "list", "-R", "acme/code_city-releases"])
+    default = service.environment_for(["gh", "run", "list"])
+    # Assert
+    assert selected["GH_REPO"] == "acme/code_city-releases"
+    assert default["GH_REPO"] == "acme/code_city"
+
+
+def test_extra_l2_applies_to_extra_repo():
+    # Arrange
+    service = target(MULTI_REPO, extra_l2=("gh run list *",))
+    # Act
+    result = service.classify(["gh", "run", "list", "--repo", "acme/code_city-releases"])
+    # Assert
+    assert result.tier is Tier.L2
+
+
+# ---------- jenkins ----------
+
+JENKINS = ServiceConfig(
+    name="jenkins",
+    enabled=True,
+    url="https://ci.example.com",
+    jobs=("mygo-ci", "deploy/mygo-production"),
+    user_env="JENKINS_USER",
+    token_env="JENKINS_TOKEN",
+)
+
+
+@pytest.mark.parametrize(
+    "argv, tier",
+    [
+        (["jk", "job", "list"], Tier.L0),
+        (["jk", "build", "list", "mygo-ci"], Tier.L0),
+        (["jk", "build", "show", "mygo-ci"], Tier.L0),
+        (["jk", "build", "show", "deploy/mygo-production", "last"], Tier.L0),
+        (["jk", "build", "log", "mygo-ci", "12"], Tier.L0),
+        (["jk", "build", "log", "mygo-ci"], Tier.L2),
+        (["jk", "build", "trigger", "mygo-ci"], Tier.L1),
+        (["jk", "build", "trigger", "deploy/mygo-production", "--param", "IMAGE_TAG=1.3.0"], Tier.L1),
+        (["jk", "build", "stop", "mygo-ci", "12"], Tier.L2),
+        (["jk", "job", "delete", "mygo-ci"], Tier.FORBIDDEN),
+    ],
+)
+def test_jenkins_commands_are_tiered(argv, tier):
+    # Arrange / Act
+    result = target(JENKINS).classify(argv)
+    # Assert
+    assert result.tier is tier
+
+
+@pytest.mark.parametrize(
+    "argv, expected",
+    [
+        (["jk", "build", "list", "other-job"], "mygo-ci"),
+        (["jk", "build", "trigger", "../mygo-ci"], "mygo-ci"),
+        (["jk", "build", "show", "mygo-ci", "abc"], "last"),
+        (["jk", "build", "log", "mygo-ci", "1", "2"], "多餘"),
+        (["jk", "credential", "list"], "jk 只支援"),
+        (["jk", "job", "list", "--url", "https://evil.example"], "--url"),
+        (["gh", "run", "list"], "jk"),
+    ],
+)
+def test_jenkins_scope_problems(argv, expected):
+    # Arrange / Act
+    problem = target(JENKINS).problem(argv)
+    # Assert
+    assert expected in problem
+
+
+def test_jenkins_command_runs_as_given():
+    # Arrange
+    argv = ["jk", "build", "trigger", "mygo-ci", "--param", "A=1"]
+    # Act
+    problem = target(JENKINS).problem(argv)
+    prepared = target(JENKINS).prepare(argv)
+    # Assert
+    assert problem == ""
+    assert prepared == argv
+
+
+def test_jenkins_preflight_requires_user_and_token(monkeypatch):
+    # Arrange
+    monkeypatch.setenv("JENKINS_TOKEN", "t")
+    monkeypatch.delenv("JENKINS_USER", raising=False)
+    # Act
+    missing = target(JENKINS).preflight()
+    # Assert
+    assert "JENKINS_USER" in missing
+
+
+def test_extra_l2_tightens_jenkins_read():
+    # Arrange / Act
+    result = target(JENKINS, extra_l2=("jk build log *",)).classify(["jk", "build", "log", "mygo-ci", "last"])
+    # Assert
+    assert result.tier is Tier.L2
+
+
+# ---------- r2（rclone） ----------
+
+R2 = ServiceConfig(
+    name="r2",
+    enabled=True,
+    bucket="site-backup",
+    account_id="0123456789abcdef0123456789abcdef",
+    access_key_env="R2_ACCESS_KEY_ID",
+    secret_key_env="R2_SECRET_ACCESS_KEY",
+)
+
+
+@pytest.mark.parametrize(
+    "argv, prepared",
+    [
+        (["rclone", "lsl", "db/"], ["rclone", "lsl", "ldops_r2:site-backup/db/"]),
+        (["rclone", "ls"], ["rclone", "ls", "ldops_r2:site-backup"]),
+        (["rclone", "size", ".", "--max-depth", "1"], ["rclone", "size", "ldops_r2:site-backup", "--max-depth", "1"]),
+        (
+            ["rclone", "lsf", "--include", "*.gz", "db"],
+            ["rclone", "lsf", "--include", "*.gz", "ldops_r2:site-backup/db"],
+        ),
+        (["rclone", "deletefile", "db/a.sql.gz"], ["rclone", "deletefile", "ldops_r2:site-backup/db/a.sql.gz"]),
+    ],
+)
+def test_r2_paths_are_placed_inside_the_bucket(argv, prepared):
+    # Arrange
+    service = target(R2)
+    # Act
+    problem = service.problem(argv)
+    result = service.prepare(argv)
+    # Assert
+    assert problem == ""
+    assert result == prepared
+
+
+@pytest.mark.parametrize(
+    "argv, tier",
+    [
+        (["rclone", "ls", "db/"], Tier.L0),
+        (["rclone", "lsl"], Tier.L0),
+        (["rclone", "lsf", "db/", "-R", "--files-only"], Tier.L0),
+        (["rclone", "lsjson", "db/", "--max-depth", "2"], Tier.L0),
+        (["rclone", "size", "db/", "--json"], Tier.L0),
+        (["rclone", "lsl", "db/", "--drive-shared-with-me"], Tier.L2),
+        (["rclone", "ls", "db/", "-vv"], Tier.L2),
+        (["rclone", "deletefile", "db/2026-12-01.sql.gz"], Tier.L2),
+        (["rclone", "delete", "db/2025/"], Tier.L2),
+        (["rclone", "deletefile"], Tier.L2),
+        (["rclone", "rmdir", "db/empty"], Tier.L2),
+        (["rclone", "copy", "a", "b"], Tier.L2),
+        (["rclone", "purge", "db"], Tier.FORBIDDEN),
+        (["rclone", "delete"], Tier.FORBIDDEN),
+        (["rclone", "delete", "."], Tier.FORBIDDEN),
+        (["rclone", "rmdirs"], Tier.FORBIDDEN),
+    ],
+)
+def test_r2_commands_are_tiered(argv, tier):
+    # Arrange / Act
+    result = target(R2).classify(argv)
+    # Assert
+    assert result.tier is tier
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["rclone", "ls", "other:bucket"],
+        ["rclone", "ls", ":s3,endpoint=evil.example:bucket"],
+        ["rclone", "ls", "../other"],
+        ["rclone", "ls", "db/../../other"],
+        ["rclone", "ls", "/etc"],
+        ["rclone", "ls", "db/", "--config", "/tmp/rclone.conf"],
+        ["rclone", "ls", "db/", "--config=/tmp/rclone.conf"],
+        ["rclone", "ls", "db/", "--s3-endpoint", "https://evil.example"],
+        ["rclone", "ls", "db/", "--s3-endpoint=https://evil.example"],
+        ["rclone"],
+        ["gh", "run", "list"],
+    ],
+)
+def test_r2_escapes_from_the_bucket_are_problems(argv):
+    # Arrange / Act
+    problem = target(R2).problem(argv)
+    # Assert
+    assert problem
+
+
+def test_r2_remote_comes_only_from_environment(monkeypatch):
+    # Arrange
+    monkeypatch.setenv("R2_ACCESS_KEY_ID", "key-id-1")
+    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "secret-key-2")
+    # Act
+    env = target(R2).environment_for(["rclone", "ls", "db/"])
+    # Assert
+    assert env == {
+        "RCLONE_CONFIG": "/dev/null",
+        "RCLONE_CONFIG_LDOPS_R2_TYPE": "s3",
+        "RCLONE_CONFIG_LDOPS_R2_PROVIDER": "Cloudflare",
+        "RCLONE_CONFIG_LDOPS_R2_ENDPOINT": "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com",
+        "RCLONE_CONFIG_LDOPS_R2_ACCESS_KEY_ID": "key-id-1",
+        "RCLONE_CONFIG_LDOPS_R2_SECRET_ACCESS_KEY": "secret-key-2",
+    }
+
+
+def test_r2_preflight_requires_both_keys(monkeypatch):
+    # Arrange
+    monkeypatch.setenv("R2_ACCESS_KEY_ID", "key-id-1")
+    monkeypatch.delenv("R2_SECRET_ACCESS_KEY", raising=False)
+    # Act
+    missing = target(R2).preflight()
+    # Assert
+    assert "R2_SECRET_ACCESS_KEY" in missing
