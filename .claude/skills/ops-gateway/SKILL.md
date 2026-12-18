@@ -67,19 +67,19 @@ ldops <子指令> …                                   # 需自行把 bin/ 放�
 
 | 分級 | 外部服務（內建規則） |
 |------|------|
-| L0 | `gh secret list`／`variable list`／`run list`／`run view`（含 `--log`）／`workflow list`／`workflow view`／`pr list`／`pr view <編號或分支>`、`glab variable list`／`ci list`／`ci get`／`ci trace <job>`／`schedule list`、`gh api`／`glab api` 的唯讀白名單端點（見下方）、`woodpecker-cli repo secret ls`／`show`、`repo show`、`pipeline ls`／`last`／`show`／`ps`、`cf dns list`、`jk job list`／`build list`／`build show`／`build log <job> <編號或 last>`、`rclone ls`／`lsl`／`lsf`／`lsjson`／`size`（只帶唯讀旗標）、GHCR package 的 GET |
+| L0 | `gh secret list`／`variable list`／`run list`／`run view`（含 `--log`）／`workflow list`／`workflow view`／`pr list`／`pr view <編號或分支>`／`release list`／`release view [<tag>]`、`glab variable list`／`ci list`／`ci get`／`ci trace <job>`／`schedule list`、`gh api`／`glab api` 的唯讀白名單端點（見下方）、`woodpecker-cli repo secret ls`／`show`、`repo show`、`pipeline ls`／`last`／`show`／`ps`、`cf dns list`、`jk job list`／`build list`／`build show`／`build log <job> <編號或 last>`、`rclone ls`／`lsl`／`lsf`／`lsjson`／`size`（只帶唯讀旗標）、GHCR package 的 GET |
 | L1 | `gh workflow run`／`run rerun`／`run cancel`、`glab ci run`／`ci retry`、`woodpecker-cli pipeline start`／`stop`、`jk build trigger` |
 | L2 | 設定或刪除 secret／變數、`cf dns create`／`delete`、`jk build stop`、`rclone deletefile`／`delete <路徑>`、刪除單一 GHCR 版本、白名單以外或帶寫入旗標的 `gh api`／`glab api`，以及其他比對不到的指令 |
-| 禁止 | `gh`／`glab repo delete`／`archive`、`woodpecker-cli repo rm`／`pipeline purge`、`cf zone delete`、`jk job delete`、`rclone purge` 與沒給路徑的 `delete`／`rmdir`／`rmdirs`、刪除整個 GHCR package |
+| 禁止 | `gh`／`glab repo delete`／`archive`、`woodpecker-cli repo rm`／`pipeline purge`、`cf zone delete`、`jk job delete`、`rclone purge` 與沒給路徑的 `delete`／`rmdir`／`rmdirs`、刪除整個 GHCR package、對 github `readonly_repos` 內的 repo 執行任何非 L0 指令 |
 
-指令開頭必須是該服務的程式（`gh`、`glab`、`woodpecker-cli`、`cf`、`jk`、`rclone`），`--repo`、`-R`、`--repository`、`--org`、`--zone`、`--url`、`--config`、`--s3-…` 等範圍參數一律由網關決定，Agent 自帶就拒絕；唯一例外是 github 設定了 `extra_repos` 時，`--repo`／`-R` 可以選 `repo` 或 `extra_repos` 其中之一。jenkins 的 job 必須在設定的 `jobs` 內；r2 的路徑只能是 bucket 內的相對路徑（不能含 `:`、`..` 或以 `/` 開頭）。`gh pr view`／`pr list` 不能帶 PR URL（URL 會自帶 repo），一樣拒絕。
+指令開頭必須是該服務的程式（`gh`、`glab`、`woodpecker-cli`、`cf`、`jk`、`rclone`），`--repo`、`-R`、`--repository`、`--org`、`--zone`、`--url`、`--config`、`--s3-…` 等範圍參數一律由網關決定，Agent 自帶就拒絕；唯一例外是 github 設定了 `extra_repos` 時，`--repo`／`-R` 可以選 `repo` 或 `extra_repos` 其中之一。列在 `readonly_repos` 的 repo 只允許 L0：對象 repo（`--repo`／`-R` 的值，沒帶時為主 repo；`gh api` 看端點的 `repos/<repo>`）在清單內時，L1 以上（含比對不到規則、被 `extra_l2` 調高的指令）一律判為禁止。jenkins 的 job 必須在設定的 `jobs` 內；r2 的路徑只能是 bucket 內的相對路徑（不能含 `:`、`..` 或以 `/` 開頭）。`gh pr view`／`pr list` 不能帶 PR URL（URL 會自帶 repo），一樣拒絕。
 
 `gh api`／`glab api` 不補範圍，改為檢查端點：
 
 - 端點必須寫出設定的 repo：`repos/<repo>/…`（`repo` 或 `extra_repos` 之一）、`projects/<URL 編碼的 repo>/…`；或 github 設定的 `packages`：`users|orgs/<owner>/packages/container/<名稱>/…`。
 - 以下一律拒絕：其他 repo、`user`、`graphql`、placeholder（`{owner}`、`:fullpath`）、數字 project id、自帶 `--hostname`。
 - 範圍內只有固定白名單端點，且只帶唯讀旗標（`--jq`、`--paginate`、`-X GET` 等）時才是 L0：
-  - GitHub：`repos/<repo>`、`…/vulnerability-alerts`、`…/automated-security-fixes`
+  - GitHub：`repos/<repo>`、`…/vulnerability-alerts`、`…/automated-security-fixes`、`…/releases`、`…/releases/latest`、`…/releases/<數字 id>`、`…/releases/<數字 id>/assets`、`…/releases/tags/<tag>`
   - GitLab：`projects/<編碼 repo>`、`…/pipeline_schedules`
   - GHCR：package 本身、`…/versions`、`…/versions/<id>`
 - `-X DELETE` 刪除單一 GHCR 版本為 L2，刪除整個 package 為禁止。
@@ -194,7 +194,7 @@ rollback = ["gh", "secret", "delete", "DEPLOY_KEY"]
 設定檔是 `ops/host-ops.toml` 與 `ops/service-ops.toml`，範例見 `ops/*.example.toml`，只放「去哪裡、能做什麼」：
 
 - `ssh` 只能寫 `~/.ssh/config` 的 Host 別名，寫成帳號、IP 或路徑會被拒絕。
-- 服務的範圍：`github`／`gitlab`／`woodpecker` 寫 `repo`（`owner/name`），`cloudflare` 寫 `zone`（網域），`jenkins` 寫 `url`（https）與 `jobs`，`r2` 寫 `bucket` 與 `account_id`。github 可另加 `extra_repos`（其他可操作的 repo）與 `packages`（GHCR 的 `owner/名稱`）。
+- 服務的範圍：`github`／`gitlab`／`woodpecker` 寫 `repo`（`owner/name`），`cloudflare` 寫 `zone`（網域），`jenkins` 寫 `url`（https）與 `jobs`，`r2` 寫 `bucket` 與 `account_id`。github 可另加 `extra_repos`（其他可操作的 repo）、`packages`（GHCR 的 `owner/名稱`）與 `readonly_repos`（只允許 L0 的 repo，每一項必須是 `repo` 或 `extra_repos` 之一；設定後該服務的計畫雜湊改變，已核准的計畫要重新核准）。
 - 憑證只寫環境變數名稱：`token_env`（`cloudflare`、`jenkins` 必填，其餘可用 CLI 的登入狀態）、`jenkins` 的 `user_env`、`r2` 的 `access_key_env`／`secret_key_env`。
 - 秘密值放在 `[secrets] path` 指的 repo 外目錄：每台主機一份 `<主機>.env`，外部服務共用一份 `services.env`。
 - `services.env` 的格式：每行 `NAME=value`（可加 `export `、`#` 註解）。多行值（例：金鑰）用**雙引號跨行**包起來，換行原樣保留；引號內外的反斜線都不轉義（字面 `\n` 就是兩個字元），值內不能含 `"`：

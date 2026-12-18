@@ -54,7 +54,7 @@ ldops read github -- gh secret list
 ldops secret check                 # services.env 與各服務上的 secret 名稱比對（不顯示值）
 ```
 
-- **不要帶 repo、zone、bucket 或 Jenkins 網址**：`--repo`、`-R`、`--repository`、`--zone`、`--url` 與 woodpecker 的 repo 位置參數都由網關依設定補上，自帶會被拒絕。唯一例外：github 設定了 `extra_repos` 時，`--repo` 可以選清單內的 repo。r2 的路徑只寫 bucket 內的相對路徑，jenkins 的 job 只能是設定的 `jobs`。
+- **不要帶 repo、zone、bucket 或 Jenkins 網址**：`--repo`、`-R`、`--repository`、`--zone`、`--url` 與 woodpecker 的 repo 位置參數都由網關依設定補上，自帶會被拒絕。唯一例外：github 設定了 `extra_repos` 時，`--repo` 可以選清單內的 repo。列在 `readonly_repos` 的 repo 只能做 L0 查詢，其餘一律被判為禁止，**不要為它寫計畫**，改回報給主對話。r2 的路徑只寫 bucket 內的相對路徑，jenkins 的 job 只能是設定的 `jobs`。
 - **被網關拒絕時不要換寫法重試**。`read` 拒絕 L1／L2 是正常的：把那一步寫進計畫。
 - 看到 `‹masked›` 就當成看不到，**不要嘗試還原**。
 

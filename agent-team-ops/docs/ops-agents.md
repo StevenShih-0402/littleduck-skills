@@ -126,6 +126,8 @@ curl -fsSL https://raw.githubusercontent.com/StevenShih-0402/littleduck-skills/m
 
    GitHub 另外有兩個選填欄位：`extra_repos` 讓 Replica 以 `--repo` 選另外幾個 repo（例：發版用的 `myapp-releases`），token 也要授權這些 repo；`packages` 讓 Replica 查 GHCR 的映像版本，token 需要 `read:packages`，要刪舊版本時再加 `delete:packages`（classic token 的 scope；fine-grained token 目前不支援 packages）。
 
+   只想讓 Replica **查**某個 repo（例：查發版 repo 的 Release）時，再把它列進 `readonly_repos`：清單內的 repo 只允許 L0，`gh secret set`、`gh workflow run` 等 L1 以上的指令一律判為禁止，不會進入核准流程。每一項必須是 `repo` 或 `extra_repos` 之一；這時 token 對該 repo 只需要 Contents（讀）與 Metadata（讀）。
+
 2. **建立設定檔**：
 
    ```sh
@@ -337,6 +339,7 @@ sequenceDiagram
 
 - 要用 Jenkins、R2：照第 3 節「啟用 Replica」的表準備憑證，把新版 `ops/service-ops.example.toml` 的 `[services.jenkins]`、`[services.r2]` 複製到自己的設定檔（範例檔已存在時不會被覆寫，請從 `littleduck-skills/agent-team-ops/ops/service-ops.example.toml` 複製）。
 - 要查 GHCR 或操作第二個 repo：在 `[services.github]` 加 `packages` 或 `extra_repos`。沒加 `extra_repos` 時，帶 `--repo` 一樣會被拒絕。
+- 要讓某個 repo 只能查不能改：在 `[services.github]` 加 `readonly_repos`（見第 3 節）。加上後該服務的計畫雜湊改變，已核准但還沒執行的計畫要重新核准。`gh release list`／`gh release view` 與 `gh api` 的 Release 端點現在是 L0。
 - `.claude/agents/replica.md` 與 `.claude/commands/ops.md` 已存在就不會被覆寫；要讓 `/ops jenkins …`、`/ops r2 …` 派給 Replica，請把服務清單補上 `jenkins`、`r2`（或換成新版再合併自己的修改）。
 - 改完跑一次 `ldops doctor`。
 
