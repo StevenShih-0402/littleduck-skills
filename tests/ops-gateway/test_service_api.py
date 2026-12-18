@@ -239,3 +239,41 @@ def test_packages_not_configured_keep_refusing_package_endpoints():
     problem = GITHUB_API.problem(argv, GH_REPO)
     # Assert
     assert problem
+
+
+# ---------- Release 端點 ----------
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        gh("repos/acme/myapp/releases", "--paginate"),
+        gh("repos/acme/myapp/releases/latest"),
+        gh("repos/acme/myapp/releases/123"),
+        gh("repos/acme/myapp/releases/123/assets"),
+        gh("repos/acme/myapp/releases/tags/v1.0.0", "--jq", ".assets"),
+        gh("repos/acme/myapp/releases?per_page=5", "-X", "GET"),
+    ],
+)
+def test_release_endpoints_are_l0(argv):
+    # Arrange / Act
+    result = GITHUB_API.classify(argv, GH_REPO)
+    # Assert
+    assert result.tier is Tier.L0
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        gh("-X", "POST", "repos/acme/myapp/releases", "-f", "tag_name=v1.0.1"),
+        gh("repos/acme/myapp/releases/123", "-X", "DELETE"),
+        gh("repos/acme/myapp/releases/latest/extra"),
+        gh("repos/acme/myapp/releases/tags/v1/extra"),
+        gh("repos/acme/myapp/releases/abc"),
+    ],
+)
+def test_release_writes_or_other_paths_are_l2(argv):
+    # Arrange / Act
+    result = GITHUB_API.classify(argv, GH_REPO)
+    # Assert
+    assert result.tier is Tier.L2

@@ -726,3 +726,73 @@ def test_jenkins_job_outside_list_rejected_by_plan_save(env, jenkins, capsys):
     # Assert
     assert code != 0 and plan_id is None
     assert "mygo-production" in captured.out + captured.err
+
+
+# ---------- github：唯讀 repo ----------
+
+READONLY_GITHUB = """
+[services.github]
+enabled = true
+repo = "acme/myapp"
+extra_repos = ["acme/myapp-releases"]
+readonly_repos = ["acme/myapp-releases"]
+"""
+
+READONLY_SECRET_STEP = """
+role = "service-ops"
+
+[[steps]]
+id = "ro"
+target = "github"
+tier = "L2"
+command = ["gh", "secret", "set", "DEPLOY_KEY", "--repo", "acme/myapp-releases"]
+stdin_secret = "DEPLOY_KEY"
+diff = "新增 secret DEPLOY_KEY（只列名稱）"
+verify = ["gh", "secret", "list"]
+rollback = ["gh", "secret", "delete", "DEPLOY_KEY"]
+"""
+
+
+@pytest.fixture
+def readonly_env(env, write_config):
+    config = SERVICE_OPS.replace('[services.github]\nenabled = true\nrepo = "acme/myapp"\n', READONLY_GITHUB)
+    write_config(config + f'\n[secrets]\nsource = "dir"\npath = "{env["secrets"]}"\n', role="service-ops")
+    return env
+
+
+def test_read_on_readonly_repo_runs_l0_and_refuses_l1(readonly_env, capsys):
+    # Arrange
+    fakes = readonly_env["fakes"]
+    # Act
+    read_code = main(["read", "github", "--", "gh", "release", "list", "--repo", "acme/myapp-releases"])
+    capsys.readouterr()
+    trigger_code = main(["read", "github", "--", "gh", "workflow", "run", "deploy.yml", "-R", "acme/myapp-releases"])
+    trigger_out = capsys.readouterr()
+    # Assert
+    assert read_code == 0
+    assert [c["argv"] for c in fakes.calls()] == [["release", "list", "--repo", "acme/myapp-releases"]]
+    assert trigger_code != 0
+    assert "acme/myapp-releases" in trigger_out.err
+    assert len(fakes.calls()) == 1
+
+
+def test_plan_with_change_on_readonly_repo_rejected(readonly_env, capsys):
+    # Arrange / Act
+    code, plan_id, captured = save(readonly_env, READONLY_SECRET_STEP, capsys)
+    # Assert
+    assert code != 0
+    assert plan_id is None
+    assert "ro" in captured.err and "acme/myapp-releases" in captured.err
+
+
+def test_secret_set_on_writable_extra_repo_saved_as_l2(env, write_config, capsys):
+    # Arrange
+    github = '[services.github]\nenabled = true\nrepo = "acme/myapp"\nextra_repos = ["acme/myapp-releases"]\n'
+    config = SERVICE_OPS.replace('[services.github]\nenabled = true\nrepo = "acme/myapp"\n', github)
+    write_config(config + f'\n[secrets]\nsource = "dir"\npath = "{env["secrets"]}"\n', role="service-ops")
+    # Act
+    code, plan_id, captured = save(env, READONLY_SECRET_STEP, capsys)
+    # Assert
+    assert code == 0
+    assert plan_id is not None
+    assert "L2" in captured.out

@@ -2,7 +2,7 @@
 
 > 依 `gh` 2.45.0 的 `--help` 撰寫。`ldops doctor` 會印出目前安裝的版本；版本差很多時以 `--help` 為準，比對不到的子指令一律 L2。
 
-- 範圍：網關在子指令之後補上 `--repo <設定的 repo>`，並設 `GH_REPO`。**不要**自帶 `--org`／`--user`；`--repo`／`-R` 只有在設定了 `extra_repos` 時可以帶，而且值必須是 `repo` 或 `extra_repos` 其中之一（例：`["gh", "run", "list", "--repo", "acme/code_city-releases"]`），其餘一律拒絕。不帶時照舊是主 repo。
+- 範圍：網關在子指令之後補上 `--repo <設定的 repo>`，並設 `GH_REPO`。**不要**自帶 `--org`／`--user`；`--repo`／`-R` 只有在設定了 `extra_repos` 時可以帶，而且值必須是 `repo` 或 `extra_repos` 其中之一（例：`["gh", "run", "list", "--repo", "acme/code_city-releases"]`），其餘一律拒絕。不帶時照舊是主 repo。列在 `readonly_repos` 的 repo 只允許 L0，見下方「唯讀 repo」。
 - 憑證：使用 `gh auth login` 的登入狀態；設定了 `token_env` 時，網關把該變數的值當成 `GH_TOKEN` 傳給 `gh`。
 - 秘密值：`gh secret set <名稱>` 未給 `--body` 時從 stdin 讀值，所以計畫寫 `stdin_secret = "<名稱>"` 即可。`--body`／`-b`／`--env-file`／`-f` 一律拒收；名稱之後多帶的位置參數會被當成秘密值拒收。
 
@@ -17,6 +17,8 @@
 | `["gh", "workflow", "list"]`、`["gh", "workflow", "view", "<檔名>"]` | L0 | |
 | `["gh", "pr", "list"]`、`["gh", "pr", "list", "--state", "open", "--search", "author:app/dependabot"]` | L0 | |
 | `["gh", "pr", "view", "<編號或分支>"]` | L0 | 不可帶 PR URL：URL 會以自己的 repo 蓋過 `--repo`，網關一律拒絕 |
+| `["gh", "release", "list", "--limit", "10"]`、`["gh", "release", "view"]`、`["gh", "release", "view", "<tag>", "--json", "assets"]` | L0 | 不帶 tag 時為最新 Release；不要用 `--web` |
+| `["gh", "release", "download", …]`、`create`／`edit`／`delete`／`upload` | L2 | 比對不到規則；`download` 會把檔案寫到本機，不算唯讀 |
 | `["gh", "workflow", "run", "<檔名>"]` | L1 | 觸發 workflow_dispatch |
 | `["gh", "run", "rerun", "<run-id>"]`、`["gh", "run", "cancel", "<run-id>"]` | L1 | |
 | `["gh", "secret", "set", "<名稱>"]` | L2 | 搭配 `stdin_secret` |
@@ -40,6 +42,7 @@
   - 沒帶端點或帶了兩個以上
 - **L0 唯讀白名單**：端點剛好是下列之一，且只帶唯讀旗標時才是 L0。
   - 端點：`repos/<repo>`（含 `security_and_analysis`）、`repos/<repo>/vulnerability-alerts`、`repos/<repo>/automated-security-fixes`
+  - Release：`repos/<repo>/releases`、`repos/<repo>/releases/latest`、`repos/<repo>/releases/<數字 id>`、`repos/<repo>/releases/<數字 id>/assets`、`repos/<repo>/releases/tags/<tag>`
   - 唯讀旗標：`--jq`／`-q`、`--template`／`-t`、`--paginate`、`--include`／`-i`、`--silent`、`--cache`、`-X GET`／`--method GET`
 - **其他一律 L2**：
   - 非 GET 的 `-X`／`--method`
@@ -50,6 +53,17 @@
 例：查 Dependabot alerts 是否開啟 → `ldops read github -- gh api repos/acme/myapp/vulnerability-alerts -i`（回 204 為開啟、404 為關閉）。
 
 設定了 `extra_repos` 時，`repos/<任一已設定的 repo>` 都適用上面的範圍與白名單。
+
+例：查發版 repo 的最新 Release → `ldops read github -- gh api repos/acme/myapp-releases/releases/latest --jq .tag_name`。
+
+## 唯讀 repo（`readonly_repos`）
+
+`[services.github]` 的 `readonly_repos` 列出的 repo 只允許 L0：
+
+- 對象 repo 是 `--repo`／`-R` 的值（沒帶時為主 `repo`）；`gh api` 看端點的 `repos/<repo>`。packages 端點不受影響。
+- 分級為 L0 的指令照常執行（例：`["gh", "release", "view", "--repo", "acme/myapp-releases"]`）。
+- L1 以上一律判為**禁止**，`read` 與 `plan save` 都不收：包含 `gh secret set`、`gh workflow run`、`gh run rerun`、比對不到規則的指令、帶寫入旗標或白名單外的 `gh api`，以及被 `[policy] extra_l2` 調高的讀取。
+- 需要變更唯讀 repo 時**不要寫計畫**，回報給主對話由 user 決定（手動操作，或調整 `readonly_repos`）。
 
 ### GHCR 映像（`packages`）
 

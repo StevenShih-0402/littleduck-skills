@@ -256,6 +256,8 @@ class GithubService(ServiceTarget):
         "-q",
         "--template",
         "-t",
+        "--order",
+        "-O",
     )
     secret_options = ("--body", "-b", "--env-file", "-f")
     api_policy = GITHUB_API
@@ -268,6 +270,8 @@ class GithubService(ServiceTarget):
         _r("workflow view", L0, "檢視 workflow"),
         _r("pr list", L0, "列出 pull request", max_positionals=0, positional_check=_no_url),
         _r("pr view", L0, "檢視 pull request", max_positionals=1, positional_check=_no_url),
+        _r("release list", L0, "列出 Release", max_positionals=0),
+        _r("release view", L0, "檢視 Release", max_positionals=1),
         _r("workflow run", L1, "觸發 workflow_dispatch，可重複執行"),
         _r("run rerun", L1, "重新執行 workflow"),
         _r("run cancel", L1, "取消執行中的 workflow"),
@@ -301,7 +305,17 @@ class GithubService(ServiceTarget):
         return super().problem(_without_repo(argv))
 
     def classify(self, argv: list[str]) -> Classification:
-        return super().classify(_without_repo(argv) if self._repo_choice(argv) else argv)
+        result = super().classify(_without_repo(argv) if self._repo_choice(argv) else argv)
+        readonly = self._readonly_target(argv)
+        if readonly and result.tier is not L0 and result.tier is not FORBIDDEN:
+            return Classification(
+                FORBIDDEN, f"{readonly} 設定為唯讀（readonly_repos），只允許 L0；此指令為 {result.tier.label}"
+            )
+        return result
+
+    def secret_value_problem(self, argv: list[str]) -> str:
+        # 已選定的 --repo 值不是秘密值，拿掉後再數位置參數
+        return super().secret_value_problem(_without_repo(argv) if self._repo_choice(argv) else argv)
 
     def prepare(self, argv: list[str]) -> list[str]:
         # 已選定清單內的 repo 就照原樣執行，不再補主 repo
@@ -317,7 +331,19 @@ class GithubService(ServiceTarget):
             fields["extra_repos"] = list(self.service.extra_repos)
         if self.service.packages:
             fields["packages"] = list(self.service.packages)
+        if self.service.readonly_repos:
+            fields["readonly_repos"] = list(self.service.readonly_repos)
         return fields
+
+    def _readonly_target(self, argv: list[str]) -> str:
+        """指令的對象 repo 在 readonly_repos 內時回傳該 repo（設定中的寫法），否則回傳空字串。"""
+        if not self.service.readonly_repos or argv[:1] != [self.program]:
+            return ""
+        if self._is_api(argv):
+            chosen = _api_repo(self.api_policy, argv)
+        else:
+            chosen = self._repo_choice(argv) or self.service.repo
+        return next((r for r in self.service.readonly_repos if r.lower() == chosen.lower()), "")
 
     def _repo_choice(self, argv: list[str]) -> str | None:
         """設定了 extra_repos 且 argv 帶 --repo／-R 時：值在清單內回傳該 repo，不合規回傳空字串；其餘回傳 None。"""
@@ -742,6 +768,15 @@ def _repo_values(argv: list[str]) -> list[str | None]:
         elif token.startswith("-R") and len(token) > 2:
             values.append(token[2:])
     return values
+
+
+def _api_repo(policy: ApiPolicy, argv: list[str]) -> str:
+    """gh api 端點 repos/<owner>/<name>/… 指向的 repo；不是 repo 端點時回傳空字串。"""
+    positionals = policy.parse(argv).positionals
+    if len(positionals) != 1:
+        return ""
+    parts = positionals[0].split("?", 1)[0].lstrip("/").split("/")
+    return "/".join(parts[1:3]) if len(parts) >= 3 and parts[0].lower() == "repos" else ""
 
 
 def _without_repo(argv: list[str]) -> list[str]:

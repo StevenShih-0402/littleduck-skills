@@ -14,6 +14,7 @@ enabled = true
 repo = "acme/myapp"                # owner/name
 # token_env = "GH_TOKEN_MYAPP"     # 選填：fine-grained token，只授權這個 repo 的 Secrets 與 Actions
 # extra_repos = ["acme/myapp-releases"]  # 選填：--repo 可以另外選這些 repo（不帶 --repo 時仍是 repo）
+# readonly_repos = ["acme/myapp-releases"]  # 選填：這些 repo 只允許 L0（例：查 Release），其餘一律禁止；每一項必須是 repo 或 extra_repos 之一
 # packages = ["acme/myapp"]        # 選填：GHCR 的 container package（owner/名稱）；token 需要 read:packages，刪版本另需 delete:packages
 
 [services.gitlab]                  # 需要 glab（glab auth login，或設定 token_env）
