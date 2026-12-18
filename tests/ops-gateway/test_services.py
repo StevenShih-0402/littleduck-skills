@@ -670,6 +670,173 @@ def test_r2_preflight_requires_both_keys(monkeypatch):
     assert "R2_SECRET_ACCESS_KEY" in missing
 
 
+# ---------- github：gh release ----------
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["gh", "release", "list"],
+        ["gh", "release", "list", "--limit", "5", "--order", "desc"],
+        ["gh", "release", "list", "-O", "asc", "--exclude-drafts"],
+        ["gh", "release", "view"],
+        ["gh", "release", "view", "v1.2.0", "--json", "assets"],
+    ],
+)
+def test_release_reads_are_l0_with_scope_added(argv):
+    # Arrange
+    service = target(GITHUB)
+    # Act
+    problem = service.problem(argv)
+    result = service.classify(argv)
+    prepared = service.prepare(argv)
+    # Assert
+    assert problem == ""
+    assert result.tier is Tier.L0
+    assert prepared[:5] == ["gh", "release", argv[2], "--repo", "acme/myapp"]
+
+
+def test_release_list_with_extra_positional_is_a_problem():
+    # Arrange / Act
+    problem = target(GITHUB).problem(["gh", "release", "list", "other"])
+    # Assert
+    assert "other" in problem
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["gh", "release", "download", "v1.2.0"],
+        ["gh", "release", "delete", "v1.2.0"],
+        ["gh", "release", "create", "v1.3.0"],
+    ],
+)
+def test_other_release_commands_are_l2(argv):
+    # Arrange / Act
+    result = target(GITHUB).classify(argv)
+    # Assert
+    assert result.tier is Tier.L2
+
+
+def test_extra_l2_tightens_release_list():
+    # Arrange
+    service = target(GITHUB, extra_l2=("gh release list",))
+    # Act
+    result = service.classify(["gh", "release", "list"])
+    # Assert
+    assert result.tier is Tier.L2
+
+
+def test_release_list_on_extra_repo_runs_there():
+    # Arrange
+    service = target(MULTI_REPO)
+    argv = ["gh", "release", "list", "--repo", "acme/code_city-releases", "--limit", "5"]
+    # Act
+    result = service.classify(argv)
+    prepared = service.prepare(argv)
+    # Assert
+    assert result.tier is Tier.L0
+    assert prepared == argv
+
+
+# ---------- github：readonly_repos ----------
+
+READONLY = ServiceConfig(
+    name="github",
+    enabled=True,
+    repo="acme/code_city",
+    extra_repos=("acme/code_city-releases",),
+    readonly_repos=("acme/code_city-releases",),
+    packages=("acme/myapp",),
+)
+RO = "acme/code_city-releases"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["gh", "release", "view", "--repo", RO],
+        ["gh", "run", "list", "-R", RO],
+        ["gh", "secret", "list", "--repo=" + RO],
+        ["gh", "api", "repos/acme/code_city-releases/releases"],
+        ["gh", "api", "repos/Acme/Code_City-Releases/releases/latest"],
+    ],
+)
+def test_readonly_repo_keeps_l0(argv):
+    # Arrange / Act
+    result = target(READONLY).classify(argv)
+    # Assert
+    assert result.tier is Tier.L0
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["gh", "secret", "set", "DEPLOY_KEY", "--repo", RO],
+        ["gh", "workflow", "run", "deploy.yml", "-R", RO],
+        ["gh", "run", "rerun", "123", "--repo", "Acme/Code_City-Releases"],
+        ["gh", "release", "delete", "v1.0.0", "--repo", RO],
+        ["gh", "api", "-X", "DELETE", "repos/acme/code_city-releases/releases/1"],
+        ["gh", "api", "repos/acme/code_city-releases/hooks"],
+    ],
+)
+def test_non_l0_on_readonly_repo_is_forbidden(argv):
+    # Arrange / Act
+    result = target(READONLY).classify(argv)
+    # Assert
+    assert result.tier is Tier.FORBIDDEN
+    assert RO in result.reason
+
+
+def test_extra_l2_read_on_readonly_repo_is_forbidden():
+    # Arrange
+    service = target(READONLY, extra_l2=("gh run list *",))
+    # Act
+    result = service.classify(["gh", "run", "list", "--repo", RO])
+    # Assert
+    assert result.tier is Tier.FORBIDDEN
+
+
+@pytest.mark.parametrize(
+    "argv, tier",
+    [
+        (["gh", "workflow", "run", "deploy.yml"], Tier.L1),
+        (["gh", "workflow", "run", "deploy.yml", "--repo", "acme/code_city"], Tier.L1),
+        (["gh", "secret", "set", "DEPLOY_KEY"], Tier.L2),
+        (["gh", "api", "-X", "DELETE", "users/acme/packages/container/myapp/versions/1"], Tier.L2),
+    ],
+)
+def test_writable_repos_and_packages_are_unaffected(argv, tier):
+    # Arrange / Act
+    result = target(READONLY).classify(argv)
+    # Assert
+    assert result.tier is tier
+
+
+def test_readonly_main_repo_forbids_default_target():
+    # Arrange
+    config = ServiceConfig(name="github", enabled=True, repo="acme/myapp", readonly_repos=("acme/myapp",))
+    service = target(config)
+    # Act
+    trigger = service.classify(["gh", "workflow", "run", "deploy.yml"])
+    read = service.classify(["gh", "run", "list"])
+    # Assert
+    assert trigger.tier is Tier.FORBIDDEN
+    assert read.tier is Tier.L0
+
+
+def test_digest_changes_only_when_readonly_repos_set():
+    # Arrange
+    plain = target(MULTI_REPO)
+    same = target(ServiceConfig(name="github", enabled=True, repo="acme/code_city", extra_repos=(RO,)))
+    readonly = target(
+        ServiceConfig(name="github", enabled=True, repo="acme/code_city", extra_repos=(RO,), readonly_repos=(RO,))
+    )
+    # Act / Assert
+    assert plain.digest_fields() == same.digest_fields()
+    assert readonly.digest_fields() != plain.digest_fields()
+
+
 def test_selected_repo_is_not_taken_as_secret_value():
     # Arrange
     service = target(MULTI_REPO)

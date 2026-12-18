@@ -517,3 +517,27 @@ def test_github_without_extras_keeps_single_repo(project, write_config):
     github = load_role_config(project, "service-ops").get_service("github")
     # Assert
     assert (github.repos, github.packages) == (("acme/myapp",), ())
+
+
+# ---------- github：readonly_repos ----------
+
+READONLY_BASE = 'enabled = true\nproject = "myapp"\n[services.github]\nenabled = true\nrepo = "acme/code_city"\nextra_repos = ["acme/code_city-releases"]\n'
+
+
+@pytest.mark.parametrize("value", ['["acme/code_city-releases"]', '["Acme/Code_City-Releases"]', '["acme/code_city"]'])
+def test_readonly_repos_listed_in_repos_load(project, write_config, value):
+    # Arrange
+    write_config(READONLY_BASE + f"readonly_repos = {value}\n", role="service-ops")
+    # Act
+    github = load_role_config(project, "service-ops").get_service("github")
+    # Assert
+    assert len(github.readonly_repos) == 1
+
+
+@pytest.mark.parametrize("value", ['["acme/other"]', '["not a repo"]', '"acme/code_city-releases"'])
+def test_invalid_readonly_repos_rejected(project, write_config, value):
+    # Arrange
+    write_config(READONLY_BASE + f"readonly_repos = {value}\n", role="service-ops")
+    # Act / Assert
+    with pytest.raises(ConfigError, match=re.escape("services.github.readonly_repos")):
+        load_role_config(project, "service-ops")

@@ -144,8 +144,21 @@ def _scope_names(scope: ServiceConfig | str) -> str:
     return "、".join((*scope.repos, *scope.packages))
 
 
+# repos/<repo> 之後的唯讀白名單：repo 本身、安全設定與 Release
+_GITHUB_REPO_READABLE = (
+    "",
+    "vulnerability-alerts",
+    "automated-security-fixes",
+    "releases",
+    "releases/latest",
+    r"releases/[0-9]+",
+    r"releases/[0-9]+/assets",
+    r"releases/tags/[^/]+",
+)
+
+
 def _github_scopes(repos: tuple[str, ...], packages: tuple[str, ...]) -> list[ApiScope]:
-    scopes = [ApiScope(f"repos/{repo}", ("", "vulnerability-alerts", "automated-security-fixes")) for repo in repos]
+    scopes = [ApiScope(f"repos/{repo}", _GITHUB_REPO_READABLE) for repo in repos]
     for package in packages:
         owner, name = package.split("/", 1)
         for kind in ("users", "orgs"):

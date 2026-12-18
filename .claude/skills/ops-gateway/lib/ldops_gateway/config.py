@@ -107,6 +107,8 @@ class ServiceConfig:
     # github：額外允許的 repo 與 GHCR 的 container package（owner/name）
     extra_repos: tuple[str, ...] = ()
     packages: tuple[str, ...] = ()
+    # github：只允許 L0 的 repo（必須是 repo 或 extra_repos 之一）
+    readonly_repos: tuple[str, ...] = ()
     # jenkins：伺服器網址、允許的 job、帳號的環境變數名稱
     url: str = ""
     jobs: tuple[str, ...] = ()
@@ -267,7 +269,12 @@ class _RoleConfigParser:
         bad = next((p for p in packages if not _REPO_RE.match(p)), None)
         if bad is not None:
             raise ConfigError(f"{key}.packages 每一項都必須是 owner/package（GHCR 的擁有者與名稱）：{bad!r}")
-        return {"extra_repos": tuple(extra_repos), "packages": tuple(packages)}
+        readonly_repos = self._str_list(raw, "readonly_repos", f"{key}.readonly_repos")
+        configured = {r.lower() for r in (raw.get("repo", ""), *extra_repos)}
+        bad = next((r for r in readonly_repos if not _REPO_RE.match(r) or r.lower() not in configured), None)
+        if bad is not None:
+            raise ConfigError(f"{key}.readonly_repos 每一項都必須是 repo 或 extra_repos 之一：{bad!r}")
+        return {"extra_repos": tuple(extra_repos), "packages": tuple(packages), "readonly_repos": tuple(readonly_repos)}
 
     def _jenkins_fields(self, raw: dict, key: str) -> dict:
         jobs = self._str_list(raw, "jobs", f"{key}.jobs")
