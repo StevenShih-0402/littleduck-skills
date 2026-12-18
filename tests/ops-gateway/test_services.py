@@ -668,3 +668,16 @@ def test_r2_preflight_requires_both_keys(monkeypatch):
     missing = target(R2).preflight()
     # Assert
     assert "R2_SECRET_ACCESS_KEY" in missing
+
+
+def test_selected_repo_is_not_taken_as_secret_value():
+    # Arrange
+    service = target(MULTI_REPO)
+    # Act
+    named = service.secret_value_problem(["gh", "secret", "set", "DEPLOY_KEY", "--repo", "acme/code_city-releases"])
+    valued = service.secret_value_problem(
+        ["gh", "secret", "set", "DEPLOY_KEY", "plain-value", "-R", "acme/code_city-releases"]
+    )
+    # Assert
+    assert named == ""
+    assert "stdin_secret" in valued

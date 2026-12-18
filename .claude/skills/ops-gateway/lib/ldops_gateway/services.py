@@ -303,6 +303,10 @@ class GithubService(ServiceTarget):
     def classify(self, argv: list[str]) -> Classification:
         return super().classify(_without_repo(argv) if self._repo_choice(argv) else argv)
 
+    def secret_value_problem(self, argv: list[str]) -> str:
+        # 已選定的 --repo 值不是秘密值，拿掉後再數位置參數
+        return super().secret_value_problem(_without_repo(argv) if self._repo_choice(argv) else argv)
+
     def prepare(self, argv: list[str]) -> list[str]:
         # 已選定清單內的 repo 就照原樣執行，不再補主 repo
         return list(argv) if self._repo_choice(argv) else super().prepare(argv)
