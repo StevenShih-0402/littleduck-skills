@@ -103,7 +103,7 @@ On any failure the skill SHALL append an integrator section to `handoff.md` with
 
 ### Requirement: Passing changes are recut, pushed with lease, and opened as PRs
 
-In a finish run, dispatched only after the pre-PR review has passed, the skill SHALL record the current HEAD, soft-reset to the merge-base with the base branch passed in (or, when the PR already exists, to the HEAD recorded at the previous finish, so earlier commits keep their SHAs), recommit by feature following `issue-solver`, and verify `git diff <old> HEAD` is empty, restoring the old HEAD otherwise.
+In a finish run, dispatched only after the pre-PR review has passed, the skill SHALL record the current HEAD, soft-reset to the merge-base with the base branch passed in (or, when the PR already exists, to the HEAD recorded at the previous finish, so earlier commits keep their SHAs), recommit by feature following `issue-solver`, and verify `git diff <old> HEAD` is empty, restoring the old HEAD otherwise. When the PR already exists and the commits after the previous finish HEAD contain a merge commit, the skill MUST NOT recut and SHALL push normally.
 
 #### Scenario: Lease rejected
 
@@ -130,6 +130,11 @@ In a finish run, dispatched only after the pre-PR review has passed, the skill S
 - **WHEN** the finish run opens or reuses the PR
 - **THEN** the stage is `pr-checking` and exactly one PR exists for the branch
 
+#### Scenario: Merge commit after the previous finish
+
+- **WHEN** a finish run happens while the PR exists and the base was merged into the branch after the previous finish HEAD
+- **THEN** no commit is rewritten, the push is a normal push, and the base's changes do not appear inside a feature commit
+
 ### Requirement: Archive syncs specs and writes back Linear
 
 In an archive run the skill SHALL archive the change at the worktree root via `openspec-archive-change`, choosing to sync specs, validate specs, set the archived `handoff.md` stage to `archived` and `.linear.md` stage to `archived`, commit as `chore(openspec): 歸檔 <change-id>（<ISSUE-ID>）` and push normally, then write back Linear following `issue-processor` and `issue-solver`, with separate backend and frontend sections when both sides are affected. The archive run SHALL NOT merge.
@@ -138,30 +143,6 @@ In an archive run the skill SHALL archive the change at the worktree root via `o
 
 - **WHEN** the change archives successfully
 - **THEN** the branch has one additional archive commit pushed without force, and the primary issue's state is left to automation
-
-### Requirement: Merge run simulates a merge queue
-
-In a merge run, dispatched only after the archive run, the skill SHALL fetch the base, rebase the branch onto the latest base when the base has moved, rerun the checks of every affected side, push with `--force-with-lease`, and wait for the PR's CI to finish. Only after all of these pass SHALL it merge the one PR with `gh pr merge --merge` (or the configured merge method).
-
-#### Scenario: Base moved and checks still pass
-
-- **WHEN** the base gained new commits after the PR was opened and the rebased branch passes its checks and CI
-- **THEN** the branch is pushed with lease and the PR is merged
-
-#### Scenario: Rebase conflict
-
-- **WHEN** the rebase onto the latest base conflicts
-- **THEN** the skill aborts the rebase, leaves the branch as it was, merges nothing, and reports the conflicting files
-
-#### Scenario: Checks fail after rebase
-
-- **WHEN** the rebased branch fails a check or CI
-- **THEN** nothing is merged, no developer is returned to because the change is already archived, and the skill reports the failure for the user to decide
-
-#### Scenario: Merge run before archive
-
-- **WHEN** the prompt asks to merge but the change directory has not been archived
-- **THEN** the skill stops without merging
 
 ### Requirement: Merge completes the Linear flow
 
@@ -245,3 +226,114 @@ In the finish run, a change to `tasks.md` that only ticks `[OPS]` task lines SHA
 
 - **WHEN** after the check a `[BE]` task line in `tasks.md` changed
 - **THEN** the finish run reports "needs re-check"
+
+### Requirement: Base conflicts are detected before checking and finishing
+
+Before the checks of a check run and before the recut of a finish run, the skill SHALL trial-merge the latest base without touching the worktree. On a conflict it SHALL stop, report 「需同步主幹」 with the conflicting files, leave the stage unchanged, and MUST NOT record a return. When the base moved without conflict and no PR exists yet, the check run SHALL merge the base into the branch and push normally before checking.
+
+#### Scenario: Conflict found before the checks
+
+- **WHEN** a check run starts and the latest base conflicts with the branch
+- **THEN** no check is executed, the report lists the conflicting files, and the return count of every target stays the same
+
+#### Scenario: Base moved cleanly before the PR
+
+- **WHEN** a check run starts, no PR exists, and the base moved without conflicting
+- **THEN** the base is merged into the branch and the checks run against the merged result
+
+#### Scenario: Conflict found before finishing
+
+- **WHEN** a finish run starts and the latest base conflicts with the branch
+- **THEN** nothing is recut or pushed and no PR is opened, and the skill reports 「需同步主幹」
+
+#### Scenario: Trial merge unavailable
+
+- **WHEN** the script is missing or the installed git cannot trial-merge
+- **THEN** the skill continues as it did before this capability and notes it in the report
+
+### Requirement: One merge run at a time per repository
+
+A merge run SHALL hold a merge lock shared by every worktree of the repository from before it syncs the base until the PR is merged or the run stops. The lock SHALL be identified by change-id so that it spans several commands, and SHALL be renewed before each sync, push, CI wait and merge. The skill MUST release the lock on every stop, and MUST NOT take over a lock that is not stale.
+
+#### Scenario: Second task waits
+
+- **WHEN** a second change asks for the lock while the first change holds it and its PR is open
+- **THEN** the second change waits and gets the lock only after the first releases it
+
+#### Scenario: Same change resumes
+
+- **WHEN** a merge run was interrupted and the same change asks for the lock again
+- **THEN** it continues to hold the lock without waiting
+
+#### Scenario: Stale lock is cleared
+
+- **WHEN** the holder's PR is already merged or closed, or the holder has not renewed for more than 120 minutes
+- **THEN** the waiting change clears the lock, reports whose lock it cleared, and acquires it
+
+#### Scenario: Lock lost during the run
+
+- **WHEN** a renewal finds that the lock is no longer held by this change
+- **THEN** the run stops without pushing or merging and reports it
+
+#### Scenario: Lock script missing
+
+- **WHEN** the project has no merge-lock script
+- **THEN** the merge run proceeds without a lock and says so in the report
+
+### Requirement: CI is waited for in segments on the right commit
+
+Waiting for CI SHALL be split into commands of about 9 minutes each, repeated up to the total limit in the repository `CLAUDE.md`. Each segment SHALL first confirm that the PR head equals the expected commit. Exceeding the total limit MUST NOT count as passing.
+
+#### Scenario: CI outlasts one segment
+
+- **WHEN** CI is still running at the end of a segment and the total limit is not reached
+- **THEN** the skill starts another segment instead of stopping
+
+#### Scenario: PR head not updated
+
+- **WHEN** the PR head still differs from the expected commit after waiting for it to update
+- **THEN** the wait reports an error instead of reading the old commit's checks
+
+#### Scenario: PR became conflicting
+
+- **WHEN** GitHub reports the PR as conflicting, so CI will not start
+- **THEN** the wait ends at once and reports the conflict instead of reporting that there is no CI
+
+### Requirement: Merge run syncs the base and merges only the verified commit
+
+In a merge run, after the archive run, the skill SHALL merge a moved base into the branch, rerun every affected side's checks, push normally, and wait for CI. Only when all pass SHALL it merge the PR with the configured method and `--match-head-commit`. It MUST NOT rebase or force push, and SHALL stop when the base still moves after 3 verifications.
+
+#### Scenario: Base moved and checks still pass
+
+- **WHEN** the base gained new commits after the PR was opened and the branch with the base merged in passes its checks and CI
+- **THEN** the branch is pushed without force and the PR is merged
+
+#### Scenario: Base did not move
+
+- **WHEN** the base has no new commits
+- **THEN** the checks are not rerun and the skill goes straight to waiting for CI
+
+#### Scenario: Merge conflict
+
+- **WHEN** merging the latest base conflicts
+- **THEN** the skill aborts the merge, leaves the branch as it was, merges nothing, releases the lock, and reports the conflicting files
+
+#### Scenario: Checks fail after syncing
+
+- **WHEN** the synced branch fails a check or CI
+- **THEN** nothing is merged, no developer is returned to because the change is already archived, and the skill reports the failure for the user to decide
+
+#### Scenario: PR head changed before the merge
+
+- **WHEN** a commit that was not verified is pushed to the branch before the merge command runs
+- **THEN** the merge is refused and the skill reports it
+
+#### Scenario: Base keeps moving
+
+- **WHEN** the base has moved again after the third verification
+- **THEN** the skill stops, releases the lock, and reports that the base keeps moving
+
+#### Scenario: Merge run before archive
+
+- **WHEN** the prompt asks to merge but the change directory has not been archived
+- **THEN** the skill stops without merging

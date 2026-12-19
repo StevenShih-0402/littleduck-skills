@@ -1,6 +1,6 @@
 ---
 name: issue-integrator
-description: 多 Agent 流程的 integrator。分四段：「檢查」依專案 CLAUDE.md 的「## agent-team 設定」在各子目錄實際跑測試／lint／typecheck／migration 與執行驗證、核對 tasks、契約與規格同步，通過後設 reviewing 交主對話做 PR 前審查；「收尾」在審查通過後重切 commit、以 --force-with-lease 推送並開 PR（附 review.md 的 PR 備註）；「歸檔」在 PR 中檢查通過後執行 /opsx:archive、追加歸檔 commit 並回寫 Linear；「合併」模擬合併隊列，rebase 到最新主幹、重跑檢查與 CI，全綠才合併。支援 fullstack 與 single-side。Use when the integrator agent is dispatched by /ship-issue for check, finish, archive, or merge.
+description: 多 Agent 流程的 integrator。分四段：「檢查」依專案 CLAUDE.md 的「## agent-team 設定」在各子目錄實際跑測試／lint／typecheck／migration 與執行驗證、核對 tasks、契約與規格同步，通過後設 reviewing 交主對話做 PR 前審查；「收尾」在審查通過後重切 commit、以 --force-with-lease 推送並開 PR（附 review.md 的 PR 備註）；「歸檔」在 PR 中檢查通過後執行 /opsx:archive、追加歸檔 commit 並回寫 Linear；「合併」持有合併鎖，把最新主幹 merge 進分支、重跑檢查與 CI，全綠才合併。檢查與收尾前會先試合併主幹，提早發現衝突。支援 fullstack 與 single-side。Use when the integrator agent is dispatched by /ship-issue for check, finish, archive, or merge.
 ---
 
 # Skill: Issue Integrator
@@ -12,7 +12,7 @@ description: 多 Agent 流程的 integrator。分四段：「檢查」依專案 
 - **先開 PR、後歸檔**：單人流程是先歸檔再開 PR；這裡先開 PR 讓主對話跑 PR 中檢查（CI、`/code-review`、`/security-review`、風險審批），全部通過後才歸檔並追加歸檔 commit。
 - **中間有審查**：「檢查」通過後不立刻重切、開 PR，而是設 `reviewing` 並停下，由主對話派 reviewer 做 PR 前審查；通過後才派本 skill「收尾」。
 - **重切 commit**：開發 Agent 每完成一項任務就推送一筆 WIP commit；收尾時，由本 skill 把它們重切成依功能分組的 commit。
-- **合併也是這裡做**：歸檔後由本 skill 模擬合併隊列並合併 PR。
+- **合併也是這裡做**：歸檔後由本 skill 取得合併鎖，同步主幹、重驗並合併 PR。
 
 以下「`issue-processor`」「`issue-solver`」指 `.claude/skills/` 下的同名 skill，Linear 模板在 repo 根目錄的 `linear/`。**做法照這兩個 skill 的對應步驟，本檔只寫差異。**
 
@@ -38,7 +38,7 @@ description: 多 Agent 流程的 integrator。分四段：「檢查」依專案 
 ## 邊界
 
 - 不改程式碼，也不改 `tasks.md`、`proposal.md`、`design.md`、`openapi.yaml`（寫入限制 hook 會擋 Write／Edit），**不用 Bash 改檔**。
-- 例外：B 段重切時的 `git reset --soft` 與 `git restore --staged`（只動 index），以及 D 段的 `git rebase`／`git rebase --abort`。
+- 例外：B 段重切時的 `git reset --soft` 與 `git restore --staged`（只動 index），以及把主幹合進分支的 `git merge`／`git merge --abort`（A 段只在沒有衝突、還沒有 PR 時；D 段同步主幹時）。**不解衝突**：有衝突就照「主幹同步」回報。
 - 截圖觀察點的截圖指令會寫檔，但只寫到 worktree 外的暫存目錄，不算改檔；**不可把截圖寫進 worktree**。
 - 可以寫：`handoff.md`、`.linear.md`，以及歸檔時同步的 `openspec/specs/**`。
 - **不採信前一棒的結果**，每一項都自己實際執行。
@@ -51,6 +51,21 @@ description: 多 Agent 流程的 integrator。分四段：「檢查」依專案 
 
 依問題所屬的端決定退回給誰：後端子目錄的問題、`[BE]` 任務、API 實作與 `openapi.yaml` 不符 → 後端 Agent；前端子目錄的問題、`[FE]` 任務 → 前端 Agent；需求或提案本身的問題 → architect。single-side 的實作問題一律退回唯一的開發 Agent。
 
+### 主幹同步
+
+並行任務多時，主幹會在流程中前進。越晚發現衝突，要重跑的檢查越多，所以檢查前、收尾前都先試合併一次。
+
+以下 `<scripts>` 指 repo 根目錄的 `.claude/skills/issue-integrator/scripts/`（用絕對路徑呼叫）。執行 `bash <scripts>/base-sync.sh --base <base> --dir <worktree>`，它會 fetch 並試合併，不動工作樹。依結束碼處理：
+
+| 結束碼 | 意思 | 處置 |
+|--------|------|------|
+| `0` | 主幹沒有前進 | 往下做 |
+| `1` | 有衝突 | 停下，回報「**需同步主幹**」（見下） |
+| `3` | 有前進、沒有衝突 | 依各段的說明 |
+| `2` 或腳本不存在 | 無法試合併 | 略過這一步，照舊往下做，在報告註明原因 |
+
+**回報「需同步主幹」**：列出衝突檔案與各自所屬的端，並寫明主對話的下一步：「在 worktree 執行 `git merge origin/<base>`，派所屬端的開發 Agent 以『同步主幹模式』解衝突，提交並一般 push 後，把階段設為 `integrating`，重新派『檢查』」。狀態區塊不改，**不寫退回紀錄、不計入退回次數**：衝突是別的任務先合併造成的，不是開發 Agent 做錯。
+
 ---
 
 ## A. 檢查
@@ -60,6 +75,11 @@ description: 多 Agent 流程的 integrator。分四段：「檢查」依專案 
 讀變更目錄的 `.linear.md`、`handoff.md`、`tasks.md`、`openapi.yaml`。缺檔就退回 architect（見 A4）。
 
 讀 `handoff.md` 的狀態區塊：階段不是 `integrating`，就停下回報「尚未完成實作」，不往下檢查。
+
+**執行任何檢查之前**，照「主幹同步」試合併（worktree 要先是乾淨的，且與 `origin/<branch>` 一致；不符就照 A3 停下回報）。結束碼 `3` 時：
+
+- 還沒有 PR（`gh pr view <branch>` 失敗）：執行 `git merge -m "merge: 同步主幹 <base>（<ISSUE-ID>）" origin/<base>` 並一般 `git push`，之後的檢查就是對著最新主幹跑。收尾重切時，這筆 merge commit 會被攤平。
+- 已有 PR：不合入，留給合併段處理，避免每輪都多一筆 merge commit。
 
 ### A2. 實際執行
 
@@ -173,10 +193,12 @@ ISSUE-ID 取 `.linear.md` 的 `primary_issue`。
 
 1. `git fetch origin <base>`；`git status --porcelain` 必須為空（審查只動了變更目錄的 `review.md`、`handoff.md`，且已 commit）。若檢查之後除 `handoff.md`、`review.md` 外還有變動，回報主對話「需重新檢查」。
    - **例外：`tasks.md` 只有維運任務被勾選**（主對話執行 `[OPS:pre]` 後把 `- [ ] x.y [OPS:` 改成 `- [x] x.y [OPS:`，並在同一行補說明）不算變動，不回報「需重新檢查」。用 `git diff <檢查通過那一筆 commit> HEAD -- openspec/changes/<change-id>/tasks.md` 確認：每一行刪除與新增都是 `[OPS:` 任務行、且任務編號相同；其他任何 `tasks.md` 變動照舊回報。
+   - **照「主幹同步」試合併**：有衝突就停下回報「需同步主幹」，不重切、不推送、不開 PR。沒有衝突時，即使主幹有前進也不合入，否則剛通過的檢查就不算數了。
 2. 記下 `OLD=$(git rev-parse HEAD)`，並決定重切起點 `FROM`：
    - 還沒有 PR（`gh pr view <branch>` 失敗）：`FROM=$(git merge-base HEAD origin/<base>)`，從分支起點重切全部 commit。
    - PR 已存在：`FROM` 取 `handoff.md` 最後一節收尾紀錄的「收尾 HEAD」，**只重切它之後的 commit**。之前的 commit SHA 保持不變，PR 中審查才能用 `<上輪 SHA>..HEAD` 做增量審查。`FROM` 不是 `HEAD` 的祖先（`git merge-base --is-ancestor $FROM HEAD` 失敗）時停下回報。
    - `FROM` 等於 `OLD`（沒有新 commit）時跳過第 3～5 步。
+   - **PR 已存在，且 `git rev-list --merges $FROM..HEAD` 不為空**（收尾之後同步過主幹）時，不重切：跳過第 3～4 步，第 5 步改用一般 `git push`。重切會把主幹的改動混進功能 commit。紀錄寫明「範圍內有 merge commit，未重切」。
 3. 執行 `git reset --soft $FROM`，再執行 `git restore --staged .`（只動 index，不動工作樹）。接著依功能分批 `git add <路徑>` 並 commit，切法照 `issue-solver` **步驟 4**（繁體中文 message、`Co-Authored-By` 署名行）。注意：
    - 此時**還沒歸檔**，所以不含 `chore(openspec)` 歸檔那一筆；
    - 變更目錄本身（含 `review.md`）與實作放在同一批；
@@ -226,7 +248,7 @@ ISSUE-ID 取 `.linear.md` 的 `primary_issue`。
 
 ---
 
-## D. 合併（模擬合併隊列；只在主對話傳入「合併」時）
+## D. 合併（持合併鎖，同步、重驗後合併；只在主對話傳入「合併」時）
 
 先確認前置條件，任一不成立就停下回報、不合併：
 
@@ -236,20 +258,47 @@ ISSUE-ID 取 `.linear.md` 的 `primary_issue`。
 
 合併方式取 `CLAUDE.md`「合併設定」（沒寫就用 `--merge`，保留重切後的功能 commit）；CI 等待上限取同一處（沒寫就 30 分鐘）。
 
-### D1. 排隊：驗證
+### D0. 取得合併鎖
 
-1. `git fetch origin <base>`。`git merge-base --is-ancestor origin/<base> HEAD` 成立（主幹沒有前進）就跳到第 4 步。
-2. 記下 `OLD=$(git rev-parse HEAD)`，執行 `git rebase origin/<base>`。
-   - **衝突**：立刻 `git rebase --abort`，確認 `git rev-parse HEAD` 等於 `OLD`，停止整個 D 段，回報衝突的檔案（`git diff --name-only --diff-filter=U` 在 abort 前取得）。**不合併。**
-3. 對各端重跑 A2 的測試、lint、型別檢查、migration，以及執行驗證（有設定才跑；本次專屬觀察點改讀歸檔目錄的 `design.md`，截圖觀察點的判定同 A2）。任一失敗 → 執行 `git reset --hard $OLD` 還原到 rebase 前（只在本段允許，因為工作樹在 rebase 前是乾淨的），停止整個 D 段並回報失敗項目與重現指令。**不退回開發 Agent**（change 已歸檔，開發 Agent 找不到交接檔），交由 user 決定。
-   通過後執行 `git push --force-with-lease=<branch>:$OLD origin <branch>`，被拒絕就停下回報，不得改用 `--force`。
-4. 等 CI：用 `gh pr view <網址> --json statusCheckRollup` 確認有沒有 check（剛推送時等 30 秒再看一次，兩次都空才判定無 CI）。有 check 時執行 `timeout <上限> gh pr checks <網址> --watch --fail-fast`：`0` 通過；`124` 逾時、其他非 0 失敗，都停止整個 D 段並回報，不合併。
+同一個 repo 一次只讓一個任務做 D1～D2，否則兩個任務會互相使對方的重驗失效。鎖以 change-id 識別，跨多次指令有效，同一 repo 的所有 worktree 共用。
+
+```bash
+bash <scripts>/merge-lock.sh acquire --change <change-id> --pr <PR 網址> --wait-sec 540 --dir <worktree>   # Bash timeout 設 600000
+```
+
+- `0`：取得；或先前中斷過、鎖仍是自己的而沿用。往下做。
+- `1`：別的任務正在合併。原指令再執行一次，最多 10 次（約 90 分鐘）；仍拿不到就停下，回報持有者與已持有時間。
+- `2`：停下回報錯誤訊息。
+- 腳本不存在：不加鎖，照 D1、D2 往下做，在報告註明「未使用合併鎖」，以下的續用與釋放都略過。
+
+**續用**：以下標「先續用鎖」的地方，執行 `bash <scripts>/merge-lock.sh renew --change <change-id> --dir <worktree>`。結束碼不是 `0` 就表示鎖已不是自己的，停下回報，**不推送、不合併**。
+
+**釋放**：合併完成後，以及 D 段**任何一種停下**時，都要先執行 `bash <scripts>/merge-lock.sh release --change <change-id> --dir <worktree>` 再回報。不要用 `--force`，那是給 user 手動處理的。
+
+### D1. 同步主幹並驗證
+
+1. 先續用鎖，再照「主幹同步」試合併。`0`（主幹沒有前進）跳到第 4 步；`1`（衝突）停止整個 D 段，回報衝突的檔案，**不合併**，交由 user 決定（change 已歸檔，不派開發 Agent）；`3` 往下做。無法試合併時，以 `git fetch origin <base>` 與 `git merge-base --is-ancestor origin/<base> HEAD` 判斷主幹有沒有前進。
+2. 記下 `OLD=$(git rev-parse HEAD)`，執行 `git merge -m "merge: 同步主幹 <base>（<ISSUE-ID>）" origin/<base>`。**不用 rebase**：rebase 會改寫已審查過的 commit，還需要 force push。
+   - **衝突**（無法試合併時才會在這裡遇到）：先記下 `git diff --name-only --diff-filter=U`，立刻 `git merge --abort`，確認 `git rev-parse HEAD` 等於 `OLD`，停止整個 D 段並回報。**不合併。**
+3. 對各端重跑 A2 的測試、lint、型別檢查、migration，以及執行驗證（有設定才跑；本次專屬觀察點改讀歸檔目錄的 `design.md`，截圖觀察點的判定同 A2）。任一失敗 → 執行 `git reset --hard $OLD` 還原到同步前（只在本段允許，因為工作樹在同步前是乾淨的，且還沒推送），停止整個 D 段並回報失敗項目與重現指令。**不退回開發 Agent**（change 已歸檔，開發 Agent 找不到交接檔），交由 user 決定。
+   通過後先續用鎖，再執行一般 `git push`，被拒絕就停下回報，**不 force push**。
+4. 等 CI，分段等待：
+
+   ```bash
+   bash <scripts>/ci-wait.sh --pr <PR 網址> --head "$(git rev-parse HEAD)"   # Bash timeout 設 600000；一次最多等 9 分鐘
+   ```
+
+   - `0`：全綠，或這個 repo 沒有 CI，進 D2。
+   - `3`：還在跑。先續用鎖，再執行一次。總次數上限是「CI 等待上限的分鐘數 ÷ 9，無條件進位」（30 分鐘為 4 次）；用完仍在跑就視為逾時，停止整個 D 段並回報，**不視為通過**。
+   - `1`（有 check 失敗）、`2`（錯誤，例：PR 的 head 不是這個 commit）、`4`（PR 與主幹衝突）：停止整個 D 段並回報，不合併。
+   - 腳本不存在：先以 `gh pr view <網址> --json headRefOid,statusCheckRollup` 確認 head 等於本機 HEAD、有沒有 check（剛推送時等 30 秒再看一次，兩次都空才判定無 CI），再以 `timeout 540 gh pr checks <網址> --watch --fail-fast` 分段等：`124` 是這一段時間到，次數上限同上；其他非 0 是失敗。
 
 ### D2. 合併
 
-1. 合併前再 `git fetch origin <base>`。主幹在 D1 之後又前進時，重跑一次 D1（衝突或失敗就停下回報）。
-2. `gh pr merge <PR 網址> --merge`（或設定的合併方式），確認 `gh pr view --json state` 變成 `MERGED`。
-3. 不帶 `--admin`，不帶 `--delete-branch`，不刪 worktree。
+1. 先續用鎖，再 `git fetch origin <base>`。主幹在 D1 之後又前進（例：user 手動合併了別的 PR）時，重跑 D1。**D1 最多跑 3 次**，第 3 次通過後主幹仍然前進，就停下回報「主幹持續前進」。
+2. `gh pr merge <PR 網址> --merge --match-head-commit "$(git rev-parse HEAD)"`（或設定的合併方式，`--match-head-commit` 一律要帶），確認 `gh pr view --json state` 變成 `MERGED`。因 head 不符被拒絕時，表示有沒驗證過的 commit，停下回報。
+3. 不帶 `--admin`、`--auto`、`--delete-branch`，不刪 worktree。
+4. 釋放合併鎖。
 
 ### D3. 同步 Linear
 
@@ -257,7 +306,8 @@ ISSUE-ID 取 `.linear.md` 的 `primary_issue`。
 
 回報：
 
-- 是否 rebase、各端重跑檢查（含執行驗證與截圖觀察點）與 CI 結果；
+- 合併鎖：等了多久、有沒有清除殘留鎖、是否已釋放；
+- 是否同步主幹、D1 跑了幾次、各端重跑檢查（含執行驗證與截圖觀察點）與 CI 結果；
 - 合併結果（PR 網址與 `MERGED`，或停在哪一步、原因）；
 - sub-issue 同步結果；
 - 提醒：worktree 與已合併的分支由 user 自行移除。
@@ -267,8 +317,9 @@ ISSUE-ID 取 `.linear.md` 的 `primary_issue`。
 ## 護欄
 
 - 檢查段不重切、不開 PR、不歸檔；收尾段才重切與開 PR；沒有「PR 中檢查已通過」（高風險時加上「user 已回覆合併」）就不進入 C 段；沒有歸檔就不進入 D 段。
-- 只在 B 段（重切）與 D 段（rebase）以帶預期值的 `--force-with-lease=<branch>:<SHA>` 推送，其他情況一律不 force push，也不得改用 `--force`。
-- `git reset --hard` 只允許在 D1 第 3 步還原到 rebase 前的 `OLD`。
+- 只在 B 段重切後以帶預期值的 `--force-with-lease=<branch>:<SHA>` 推送，其他情況一律不 force push，也不得改用 `--force`。同步主幹一律用 merge，不用 rebase。
+- 沒有持有合併鎖（腳本存在時）就不在 D 段推送或合併；D 段結束或停下時一定釋放。
+- `git reset --hard` 只允許在 D1 第 3 步還原到同步前的 `OLD`。
 - **只在 D 段 merge PR**：前置條件都成立、檢查與 CI 都綠才合併；禁止 `gh pr merge --admin`，禁止繞過失敗或逾時的檢查。不刪分支、不刪 worktree。
 - 不改 PR 的 reviewer／label；對 Linear 只寫 `issue-processor`／`issue-solver` 允許的欄位，以及 D3 的 sub-issue 狀態。
 - 發現問題只退回或回報，不自己修。

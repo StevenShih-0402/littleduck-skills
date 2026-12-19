@@ -11,7 +11,8 @@
 2. OpenSpec 變更目錄是角色之間唯一的交接介面。
 3. 總指揮指令 `/ship-issue` 串起全流程，**不設固定的人工確認**，只在停下條件（高風險、退回超過上限、衝突等）成立時問你。
 4. 層層把關：PR 前兩項檢查（Osamu 實際跑檢查與執行驗證、Shiori 對照規格審查），PR 中四項檢查（CI、內建 `/code-review`、內建 `/security-review`、按風險審批）。
-5. 合併時由 Osamu 模擬合併隊列：rebase 到最新主幹、重跑檢查與 CI，全綠才合併。
+5. 提早發現主幹衝突：檢查前、收尾前、等 CI 前都先試合併主幹，有衝突就當場解，不等整輪檢查跑完，也不計入退回次數。
+6. 合併時由 Osamu 取得合併鎖（同一個 repo 一次一個任務），把最新主幹 merge 進分支、重跑檢查與 CI，全綠才合併。
 
 | 階段 | Agent | 主要 skill / 指令 | 產出 |
 | --- | --- | --- | --- |
@@ -19,7 +20,7 @@
 | 實作 | 開發 Agent（Yuma） | 「端」為 `frontend` 時 /frontend-processor，`backend` 時 /backend-processor | 程式碼與測試 |
 | 檢查、收尾、歸檔、合併 | integrator（Osamu） | /issue-integrator | 檢查與執行驗證結果、重切 commit、PR、歸檔、Linear 回寫、合併 |
 | PR 前審查、PR 中評定 | reviewer（Shiori） | /custom-review | review.md 的審查發現與處理結果 |
-| PR 中檢查 | 主對話 | 內建 /code-review、/security-review、gh pr checks | review.md、PR 留言、風險等級 |
+| PR 中檢查 | 主對話 | 內建 /code-review、/security-review、`ci-wait.sh` | review.md、PR 留言、風險等級 |
 
 ```mermaid
 flowchart LR
@@ -38,7 +39,7 @@ flowchart LR
         Approve("等你回覆合併")
     end
     Archive("Osamu 歸檔、回寫 Linear")
-    Queue{"合併隊列通過？"}
+    Queue{"同步主幹後全綠？"}
     Done(["合併 PR"])
     StopUser(["停下交給你"])
 
@@ -105,7 +106,7 @@ flowchart LR
 | --- | --- | --- | --- | --- | --- |
 | architect | Hyuse | 讀 Linear、系統分析、寫 UML 與 OpenAPI 草稿、寫提案 | Read、Grep、Glob、Write、Linear MCP | opus | hook `architect`：只寫 `openspec/` |
 | 開發 | Yuma | 依 tasks 實作與寫測試 | Read、Edit、Write、Bash | sonnet | 不掛 hook：擁有整個程式碼目錄 |
-| integrator | Osamu | 實際檢查與執行驗證、審查後重切 commit、開 PR、歸檔、回寫 Linear、模擬合併隊列並合併 | Read、Grep、Bash、Linear MCP、gh（需 merge 權限） | sonnet | hook `integrator`：只寫 `handoff.md`、`.linear.md`、歸檔同步的規格 |
+| integrator | Osamu | 實際檢查與執行驗證、審查後重切 commit、開 PR、歸檔、回寫 Linear、持合併鎖同步主幹並合併 | Read、Grep、Bash、Linear MCP、gh（需 merge 權限） | sonnet | hook `integrator`：只寫 `handoff.md`、`.linear.md`、歸檔同步的規格 |
 | reviewer | Shiori | PR 前對照 proposal、specs、openapi.yaml 審查 diff；PR 中評定 /code-review、/security-review 發現 | Read、Grep、Glob（唯讀） | opus | 不需要 hook |
 
 分工原則：
@@ -150,7 +151,7 @@ wt/eng-123-order-export/openspec/changes/eng-123-order-export/
 - [ ] 執行 OpenSpec 初始化；確認 Linear MCP 已連線、`gh` 已登入且有 merge 權限。
 - [ ] （可選）填「## 執行驗證」與「## 變異測試」；沒寫就略過、不擋流程。
 - [ ] 用 2 個已完成的舊 issue 單點呼叫 Hyuse 試跑，調到提案不需大改。
-- [ ] 刻意製造一個錯誤，確認 Osamu 會退回；在主幹先合併一個會衝突的改動，確認合併段會停下不合併。
+- [ ] 刻意製造一個錯誤，確認 Osamu 會退回；在主幹先合併一個會衝突的改動，確認 Osamu 在跑檢查之前就回報「需同步主幹」，解完後退回次數沒有增加。
 - [ ] 用 `/ship-issue <id>` 端到端跑完 3 個 issue；填好「高風險檔案樣式」「風險分級」「合併設定」。
 
 完成標準：低／中風險的 issue 從 `/ship-issue` 到合併你都不需介入；高風險 issue 只在風險審批時介入一次。
@@ -178,7 +179,25 @@ wt/eng-123-order-export/openspec/changes/eng-123-order-export/
 | 維運步驟失敗 | 第 5.5、10.5 步 | 失敗的步驟、verify 或健康檢查輸出、網關回滾的結果與 `ldops audit --run <plan-id>` |
 | 高風險 | PR 中檢查通過後 | 高風險檔案的 diff、`review.md` 的 PR 備註、PR 連結；看完回覆「合併」 |
 | 退回超過上限 | 同一目標第 3 次要退回時 | 歷次退回原因，決定怎麼處理 |
-| 衝突或 blocker | 任何時候 | 失敗原因與衝突檔案 |
+| 主幹衝突解不開 | 檢查前、收尾前、等 CI 前 | 兩邊把同一個行為改成不同樣子，決定以誰為準 |
+| 合併段失敗 | 歸檔之後 | 衝突檔案、失敗的檢查，或等鎖逾時時的持有者 |
+| 其他 blocker | 任何時候 | 失敗原因 |
+
+## 升級：提早同步主幹、合併鎖與分段等 CI
+
+適用於在這個版本之前就安裝的專案。重跑 `install.sh agent-team-single-side <repo>` 會更新角色 skill 與三支腳本（`.claude/skills/issue-integrator/scripts/` 的 `base-sync.sh`、`merge-lock.sh`、`ci-wait.sh`）；已存在的骨架檔不會覆寫，要手動合併：
+
+| 檔案 | 要合併的部分 |
+| --- | --- |
+| `.claude/commands/ship-issue.md` | 新增「同步主幹」一節；「停下條件」「退回規則」「審查輪次」；第 4、6、7.1、10 步 |
+| `.claude/agents/osamu.md` | 「邊界」的 merge、合併鎖、force push 三條與「結束時回報」 |
+| `CLAUDE.md` | 「交接規則」的退回一條、「層層把關」的合併時一列、「合併設定」的 CI 等待上限 |
+| `openspec/handoff-template.md` | 狀態區塊的註解 |
+
+- **只更新 skill 也能運作**：Osamu 會提早發現衝突、使用合併鎖並改用 merge；回報「需同步主幹」時會寫明主對話的下一步。還沒更新 `ship-issue.md` 時，PR 中的 CI 仍用舊方式等待。
+- 需要 git 2.38 以上才能試合併；版本較舊時略過這一步，照舊在合併段才發現衝突。
+- 合併鎖在本機的 git 目錄，只管同一份 clone 的所有 worktree；不同機器或不同 clone 之間不互斥。
+- 進行中的任務先走完再升級。查看鎖：`bash .claude/skills/issue-integrator/scripts/merge-lock.sh status`；確定持有者已經不在時，才用 `release --change <change-id> --force` 移除。
 
 ## 從舊版 agent-team 遷移
 

@@ -121,6 +121,21 @@ test_both_kits_install_the_role_skills() {
     done
 }
 
+test_kit_installs_runnable_integrator_scripts() {
+    local kit lock
+    for kit in agent-team-fullstack agent-team-single-side; do
+        # Arrange：目標是 git repo
+        rm -rf "${TARGET}" && mkdir -p "${TARGET}" && git init -q "${TARGET}"
+        run_install "${kit}" "${TARGET}"
+        lock="${TARGET}/.claude/skills/issue-integrator/scripts/merge-lock.sh"
+        # Act
+        OUT="$(cd "${TARGET}" && bash "${lock}" acquire --change a-1 --pr https://github.com/o/r/pull/1 && bash "${lock}" release --change a-1)"
+        # Assert
+        assert_contains "${OUT}" "merge-lock: 取得（a-1" "${kit}"
+        assert_contains "${OUT}" "merge-lock: 已釋放" "${kit}"
+    done
+}
+
 test_rerun_keeps_edited_agent_and_updates_skill() {
     # Arrange：先裝一次，再改 Agent 定義、把 skill 弄舊
     run_install agent-team-fullstack "${TARGET}"

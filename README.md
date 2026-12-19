@@ -10,7 +10,7 @@
   - `gen-html` — 用單檔 HTML 產生架構圖、流程圖、比較表等
   - `gen-story` — 把一個 OpenSpec 變更做成以圖表為主、對話劇本式的單檔 HTML 導覽投影片（版面檢查腳本需要 playwright，會擋下沒有圖或文字過多的頁面）
   - `draw-mermaid` — mermaid 圖表的選圖、畫法準則與渲染驗證（驗證腳本需要 docker）
-  - `issue-architect` / `backend-processor` / `frontend-processor` / `issue-integrator` — 多 Agent 流程的提案（含執行驗證觀察點）、後端實作、前端實作（兩者可中斷接續、每項任務 WIP commit，附編輯後 lint hook）、整合（檢查與執行驗證含截圖觀察點／收尾開 PR／歸檔／模擬合併隊列並合併）。讀專案 `CLAUDE.md` 的「## agent-team 設定」支援 fullstack 與 single-side 兩種結構，隨兩種 agent-team kit 一起安裝
+  - `issue-architect` / `backend-processor` / `frontend-processor` / `issue-integrator` — 多 Agent 流程的提案（含執行驗證觀察點）、後端實作、前端實作（兩者可中斷接續、每項任務 WIP commit，附編輯後 lint hook）、整合（檢查與執行驗證含截圖觀察點／收尾開 PR／歸檔／同步主幹並合併；檢查與收尾前先試合併主幹提早發現衝突，合併段以合併鎖讓同一個 repo 依序合併）。讀專案 `CLAUDE.md` 的「## agent-team 設定」支援 fullstack 與 single-side 兩種結構，隨兩種 agent-team kit 一起安裝
   - `custom-review` — 多 Agent 流程的 reviewer：PR 前對照 OpenSpec 規格審查需求／測試覆蓋與邏輯，PR 中評定內建 `/code-review`、`/security-review` 的發現，隨兩種 agent-team kit 一起安裝
   - `ops-gateway` — 維運網關 `ldops`（Python 3.11 以上、只用標準庫）：主機與外部服務（GitHub 含 GHCR 與多 repo、GitLab、Woodpecker、Cloudflare 與 Jenkins 內建 client、R2 經 rclone）的指令分級（L0／L1／L2／禁止）與範圍限定、唯讀執行、環境變數與 secret 名稱比對、計畫收件與核准（L1 整批、L2 逐步、雜湊綁定、有效期、用過即失效）、秘密經 stdin 注入、執行與失敗回滾、輸出遮罩、repo 外的 JSONL 稽核紀錄；隨 `agent-team-ops` 一起安裝
   - `host-ops` — 正式環境主機操作角色的流程（計畫模式／執行模式）與 playbook（查問題、環境變數名稱比對、主機強化檢查、一般部署、首次佈署、更新設定）；隨 `agent-team-ops` 一起安裝
@@ -22,7 +22,7 @@
 - `agent-team-fullstack/`、`agent-team-single-side/` — 多 Agent 開發工作流的兩種骨架與導入文件，都是「一個 repo、從 repo 根目錄啟動」：
   - **fullstack**：一個 repo 同時有前後端（例：`backend/`、`frontend/`）。五個角色（architect、後端、前端、integrator、reviewer），一份 worktree、一份變更目錄、一個 PR；後端與前端 Agent 依序派工，寫入範圍 hook 依子目錄限制
   - **single-side**：一個 repo 只有一端、只用一個開發 Agent（四個角色）
-  - 兩者共用：`/ship-issue` 從提案一路自動做到合併（PR 前兩項檢查、PR 中四項檢查、模擬合併隊列，只有高風險時停下等你回覆「合併」；另外裝了 `agent-team-ops` 時，會在開 PR 前與合併後自動派 Replica／Gin 處理 `[OPS]` 維運任務，只在核准維運步驟時停下）、`handoff.md`／`review.md` 範本、寫入範圍限制 hook；只在選對應選項時安裝
+  - 兩者共用：`/ship-issue` 從提案一路自動做到合併（PR 前兩項檢查、PR 中四項檢查、合併前同步主幹重驗，只有高風險時停下等你回覆「合併」；另外裝了 `agent-team-ops` 時，會在開 PR 前與合併後自動派 Replica／Gin 處理 `[OPS]` 維運任務，只在核准維運步驟時停下）、`handoff.md`／`review.md` 範本、寫入範圍限制 hook；只在選對應選項時安裝
 - `agent-team-ops/` — 選用的維運 Agent 骨架：正式環境主機操作 Agent（Gin）與外部服務操作 Agent（Replica）、限制其 Bash 只能呼叫 `ldops` 的 hook、`/ops` 總指揮指令、核准提示與秘密防護的 settings 範例、設定檔範例與導入文件；裝了也要建立 `ops/host-ops.toml` 或 `ops/service-ops.toml` 並設 `enabled = true` 才啟用（見下方「維運 Agent（選用）」）
 
 ## 安裝 / 更新到其他專案
@@ -122,7 +122,15 @@ skill 的相依寫在 repo 根目錄的 `install.deps`；新增 skill 時若它�
 - 骨架是「不存在才建立」：已存在的檔案（Agent 定義、`ship-issue.md`、hook、範本、`CLAUDE.md`）一律略過，不覆寫；Agent 定義另依角色標記判斷，同角色已存在就不建立該範本（見下方「Agent 名稱可以改」）。本 repo 更新範本後不會自動傳到已安裝的專案；要取新版請先移除或改名舊檔再重跑，或參考 kit 目錄手動合併。
 - 角色 skill（`issue-architect`、`issue-integrator`、`backend-processor`、`frontend-processor`、`custom-review` 與其相依）和其他 skill 一樣**每次重跑都覆寫更新**，請勿在專案內直接修改。
 - **Agent 名稱可以改**（改定義檔檔名、`name`、`CLAUDE.md` 的 Agent 表與 `ship-issue.md`）。角色 skill 只用角色稱呼、不寫 Agent 名稱，hook 的參數也是角色（`architect`、`integrator`、`backend`、`frontend`），所以重跑 installer 後不必再改 `.claude/skills/`。**改名後可以放心重跑 installer**：每份 Agent 定義在 frontmatter 後有一行角色標記 `<!-- littleduck-role: <角色> -->`，改名時保留這一行。installer 依角色判斷：同名檔或同角色的定義已存在就不建立該範本，並在輸出逐檔說明略過原因；缺少的角色才會補建。標記出現前安裝、沒有標記的舊定義仍照舊整組略過，補上標記後即可逐角色補建。
+- **既有專案升級**：提早同步主幹、合併鎖與分段等 CI 的腳本隨 `issue-integrator` skill 更新，重跑 installer 就有；`ship-issue.md`、`CLAUDE.md` 等要手動合併的段落見 `docs/multi-agent-workflow.md` 的「升級」一節。
 - 完整說明見 kit 內的 `docs/multi-agent-workflow.md`。
+
+```bash
+# issue-integrator 腳本的測試（ci-wait 需要 jq，或 docker 映像 ghcr.io/jqlang/jq）
+bash tests/.claude/skills/issue-integrator/scripts/base-sync.test.sh
+bash tests/.claude/skills/issue-integrator/scripts/merge-lock.test.sh
+bash tests/.claude/skills/issue-integrator/scripts/ci-wait.test.sh
+```
 
 #### 從舊版 agent-team 遷移
 
