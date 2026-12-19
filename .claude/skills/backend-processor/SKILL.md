@@ -26,6 +26,12 @@ description: 多 Agent 流程的後端實作（後端 Agent；single-side 宣告
 
 測試、lint、schema 產生、migration 的實際指令與執行環境（本機、容器、虛擬環境）**一律以專案 `CLAUDE.md`（「## 檢查指令」的後端欄）與本 change 的 `design.md` 為準**，在 `<backend-dir>` 執行。兩份都沒寫某項指令時，**停下來問 user**，不要自行猜指令。本 skill 以下只寫「跑測試」「跑 lint」，不寫具體工具。
 
+**重型指令要排隊**：測試、型別檢查、編譯等吃記憶體的指令，依 repo 根目錄的 `.claude/skills/issue-integrator/heavy-commands.md` 執行（第一次跑之前先讀），同一台機器一次只跑一個。該檔不存在就直接執行。
+
+### 片段檔與版號
+
+專案 `CLAUDE.md` 有「## 片段檔」時，決策紀錄與變更紀錄寫進**本 issue 自己的檔案**（例：`docs/decisions/<ISSUE-ID>.md`），路徑與格式照該段；跟用到它的那項任務一起 commit。**不要改彙整檔**（例：`docs/DECISIONS.md`、`CHANGELOG.md`），**也不要跳版號**，除非 `tasks.md` 寫明這次就是發版。並行的任務才不會每次都衝突在同一個地方。
+
 ---
 
 ## 同步主幹模式
@@ -146,5 +152,5 @@ git -C <worktree> status --porcelain   # 必須為空；有殘留就補進下一
 
 - 只做 WIP commit 與一般 `git push`；**不 force push、不改寫已推送的歷史、不 `--no-verify`、不 `git add -A`／`git add .`**。
 - 不開 PR、不歸檔——那是 integrator 的事（integrator 檢查通過後會把 WIP commit 重切成依功能分組的 commit）。
-- 不改 `proposal.md`；不碰 `<backend-dir>` 與變更目錄以外的檔案。
+- 不改 `proposal.md`；不碰 `<backend-dir>`、變更目錄與片段檔目錄以外的檔案。
 - 不跑會對整個 repo 越界 autofix 的指令；不自行處理任何憑證或 token。

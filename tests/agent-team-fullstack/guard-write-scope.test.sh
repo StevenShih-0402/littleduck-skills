@@ -123,6 +123,22 @@ test_frontend_writes_backend_is_denied() {
     assert_eq "${CODE}" 2 "結束碼"
 }
 
+test_both_developers_write_fragment_dirs() {
+    write_settings '- **後端子目錄**：backend/' '- **前端子目錄**：frontend/' '- **片段檔目錄**：docs/decisions/、changelog.d/'
+    local role
+    for role in backend frontend; do
+        run_hook "${role}" "${WT}/docs/decisions/ENG-1.md"
+        assert_eq "${CODE}" 0 "${role} 寫決策片段"
+        run_hook "${role}" "${WT}/docs/DECISIONS.md"
+        assert_eq "${CODE}" 2 "${role} 寫彙整檔"
+    done
+}
+
+test_fragment_dirs_are_denied_when_not_declared() {
+    run_hook backend "${WT}/docs/decisions/ENG-1.md"
+    assert_eq "${CODE}" 2 "結束碼"
+}
+
 test_frontend_nested_dir_named_backend_is_denied() {
     # Arrange：前端子目錄底下有個叫 backend 的目錄，不可因名稱相同而放行後端角色
     mkdir -p "${WT}/frontend/node_modules/backend"

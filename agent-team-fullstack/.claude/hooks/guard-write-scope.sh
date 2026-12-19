@@ -10,6 +10,7 @@
 #   integrator：只能寫變更目錄（含已歸檔）的 handoff.md、.linear.md，以及歸檔時同步的 openspec/specs/**
 #   backend   ：只能寫所在 worktree 的後端子目錄與進行中的變更目錄 openspec/changes/<id>/
 #   frontend  ：只能寫所在 worktree 的前端子目錄與進行中的變更目錄
+#   兩個開發角色都可以寫「片段檔目錄」欄位列出的目錄（選填，例：docs/decisions/、changelog.d/）
 # 前後端子目錄讀自專案根目錄 CLAUDE.md 的「## agent-team 設定」段落（本檔位於 <專案>/.claude/hooks/）；
 # 欄位可列多個路徑（以「、」或「,」分隔，例：`crates/、Cargo.toml、Cargo.lock`），各自放行該檔案或該目錄底下。
 # 讀不到就拒絕（fail closed）。已知缺口：管不到 Bash 寫檔，由 Agent 定義檔明文禁止。
@@ -125,6 +126,10 @@ case "$role" in
         for allowed in "${paths[@]}"; do
             [[ "$rel" == "$allowed" || "$rel" == "$allowed"/* ]] && exit 0
         done
+        # 前後端共用的片段檔目錄（選填）：每個 issue 各寫自己的檔案
+        while IFS= read -r allowed; do
+            [[ "$allowed" != . && "$rel" == "$allowed"/* ]] && exit 0
+        done < <(setting "片段檔目錄")
         # 進行中的變更目錄（不含 archive）
         if [[ "$rel" =~ ^openspec/changes/([^/]+)/ && "${BASH_REMATCH[1]}" != archive ]]; then
             exit 0

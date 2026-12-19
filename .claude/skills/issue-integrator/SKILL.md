@@ -97,6 +97,8 @@ description: 多 Agent 流程的 integrator。分四段：「檢查」依專案 
 
 需要的資料庫、快取等服務未啟動時，**停下來請 user 自己啟動**，不要代為啟動。
 
+**重型指令要排隊**：測試、型別檢查、編譯、變異測試依 `.claude/skills/issue-integrator/heavy-commands.md` 執行（先讀該檔），同一台機器一次只跑一個；D1 重跑檢查時也一樣。等鎖逾時是環境問題，停下回報，不算檢查失敗、不退回。D 段等鎖超過 30 分鐘時，先續用合併鎖再繼續等。
+
 **變異測試**（驗證關鍵模組的測試有效性）：對 `design.md`「## 變異測試目標」所列的關鍵模組跑變異測試，確認開發 Agent 產出的測試能在程式出錯時失敗，而不只是存在。
 
 - 指令與通過閾值**取自專案 `CLAUDE.md` 的「## 變異測試」**；前後端各有指令時，依目標所在的子目錄選用（D 段時 change 已歸檔，改讀 `openspec/changes/archive/*-<change-id>/design.md` 的目標清單）。
@@ -151,6 +153,7 @@ description: 多 Agent 流程的 integrator。分四段：「檢查」依專案 
 - worktree 乾淨（`git status --porcelain` 為空），且本機分支與 `origin/<branch>` 一致（`git status -sb` 沒有 ahead 或 behind）。不符就停下回報，不自行 commit 或 push。
 - fullstack：後端 Agent 的 commit 沒有動到前端子目錄，前端 Agent 的反之（以 `wip(<ISSUE-ID>): <任務編號>` 對應 `tasks.md` 的 `[BE]`／`[FE]`，用 `git show --name-only` 檢查）。越界時退回越界的那一端。
 - 破壞性變更有照 `CLAUDE.md`「API 相容性」的規定新舊版並存：舊端點保留，新增跳版號的端點。
+- **片段檔與版號**：專案 `CLAUDE.md` 有「## 片段檔」時，`git diff --name-only $(git merge-base HEAD origin/<base>)` 不得出現該段列為「不直接改」的彙整檔，也不得跳版號（看版號檔的 diff）。`tasks.md` 寫明這次是發版、或要把舊紀錄轉成片段檔時不在此限。不符就退回改到它的那一端。沒有這一段時不適用。
 - 開發 Agent 沒有改 `proposal.md`：執行 `git log --format='%h %s' $(git merge-base HEAD origin/<base>)..HEAD -- openspec/changes/<change-id>/proposal.md`。訊息以 `wip(` 開頭、但不是 `wip(<ISSUE-ID>): 提案` 的 commit，就表示開發 Agent 動過提案。主對話提交提案的 commit、上一輪重切後的功能 commit 都不算。
 - **規格同步（最終閘門）**：專案有 `openspec/spec-sync.yaml` 時，依 `spec-sync/README.md` 的「判定」，以 `git diff --name-only $(git merge-base HEAD origin/<base>)` 收集路徑並換算出目標：
   - 通過的目標記下即可；`capability` 目標在報告註明「歸檔時由 sync 寫入主規格」。
