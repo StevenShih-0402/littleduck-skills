@@ -14,6 +14,7 @@ description: 多 Agent 流程的前端實作（前端 Agent；single-side 宣告
 - change-id（全小寫、以 Linear issue 代號開頭，例：`eng-123-order-export`）
 - worktree 路徑（以下稱 `<worktree>`，例：`wt/eng-123-order-export`）
 - 「接續模式」（選填）：中斷後重新派工時帶入，表示這個 change 已經有進度。
+- 「同步主幹模式」（選填）：主幹與本分支衝突時帶入，另附衝突檔案清單。**只做下面「同步主幹模式」一節，其餘步驟都不做。**
 
 **前端目錄**（以下稱 `<frontend-dir>`）取自專案 `CLAUDE.md` 的「## agent-team 設定」：fullstack 為 `<worktree>/<前端子目錄>`（欄位列多個路徑時取**第一項**，其餘項目也屬於前端 Agent 可寫的範圍）；single-side 為 `<worktree>/<程式碼目錄>`（且宣告的端必須是 `frontend`）。這一段不存在或缺欄位就停下回報，不要猜目錄。
 
@@ -24,6 +25,21 @@ description: 多 Agent 流程的前端實作（前端 Agent；single-side 宣告
 ### 技術棧指令從哪裡來
 
 套件安裝、型別與 API client 產生、mock、lint、typecheck、test 的實際指令，**一律以專案 `CLAUDE.md`（「## 檢查指令」的前端欄）與本 change 的 `design.md` 為準**，在 `<frontend-dir>` 執行。兩份都沒寫某項指令時，**停下回報缺少哪一項**，不要自行猜指令（subagent 不能問 user，由主對話去問）。本 skill 以下只寫「跑 lint」「跑測試」，不寫具體工具。
+
+---
+
+## 同步主幹模式
+
+主對話已在 worktree 開始 merge 最新主幹，你只解派工 prompt 列出的衝突檔案，由主對話提交。
+
+1. 確認 merge 正在進行：`git rev-parse -q --verify MERGE_HEAD` 成功，且列出的檔案都在 `git diff --name-only --diff-filter=U` 裡。不符就停下回報，不改任何檔案。此時工作樹本來就不乾淨，不套用「接續檢查」。
+2. 讀 `proposal.md`、`design.md`，並以 `git log --oneline HEAD..MERGE_HEAD -- <檔案>` 看主幹為什麼改這個檔。
+3. 逐檔解衝突：**兩邊的意圖都要保留**。清單、註冊、設定這類各自新增的內容，兩邊都留；版本號、產生檔依專案 `CLAUDE.md` 的規則處理，lock 檔用套件工具重新產生，不手動拼接。
+4. 兩邊把同一個行為改成互相矛盾的樣子、提案又沒寫以誰為準時：**停下**，不要猜，回報檔案與兩個版本的差異。
+5. 確認沒有殘留的衝突標記，跑本端受影響的測試、typecheck 與 lint，再 `git add <解完的檔案>`（只加列出的檔案，與為了讓測試通過而一併修改的檔案）。
+6. 回報每個檔案怎麼解的、跑了什麼、結果如何。
+
+**不 commit、不 push、不 `git merge --abort`，不勾選任務、不改 `handoff.md`。**
 
 ---
 
