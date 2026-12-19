@@ -46,7 +46,7 @@
 | hyuse | architect：需求分析、UML、OpenAPI 草稿、提案 | `.claude/agents/hyuse.md` | `.claude/skills/issue-architect/` | `architect`：只寫 `openspec/` |
 | chika | 後端 Agent：API、單元測試、migration | `.claude/agents/chika.md` | `.claude/skills/backend-processor/` | `backend`：只寫後端子目錄與變更目錄 |
 | yuma | 前端 Agent：切版、API 串接 | `.claude/agents/yuma.md` | `.claude/skills/frontend-processor/` | `frontend`：只寫前端子目錄與變更目錄 |
-| osamu | integrator：檢查（含執行驗證）、審查通過後收尾開 PR、歸檔、回寫 Linear、模擬合併隊列並合併 | `.claude/agents/osamu.md` | `.claude/skills/issue-integrator/` | `integrator`：只寫 `handoff.md`、`.linear.md` 與歸檔同步的 `openspec/specs/` |
+| osamu | integrator：檢查（含執行驗證）、審查通過後收尾開 PR、歸檔、回寫 Linear、持合併鎖同步主幹並合併 | `.claude/agents/osamu.md` | `.claude/skills/issue-integrator/` | `integrator`：只寫 `handoff.md`、`.linear.md` 與歸檔同步的 `openspec/specs/` |
 | shiori | reviewer：PR 前對照 OpenSpec 規格審查 diff；PR 中評定 /code-review、/security-review 的發現 | `.claude/agents/shiori.md` | `.claude/skills/custom-review/` | 不需要：`tools` 只有 Read／Grep／Glob |
 | `/ship-issue <id>` | 串起五個角色的總指揮：從提案一路自動做到合併，只在停下條件成立時問 user | `.claude/commands/ship-issue.md` | — | — |
 
@@ -63,7 +63,7 @@
 - `handoff.md` 開頭的「## 狀態」區塊就地改值，是流程進度的唯一依據；中斷後重新派工時，開發 Agent 依它接續。階段：`proposal → backend → frontend → integrating → reviewing（檢查通過，主對話做 PR 前審查）→ ops-pre（選用）→ pr-checking（收尾開 PR 後，主對話做 PR 中檢查）→ awaiting-approval（只有高風險）→ archived（歸檔後由 integrator 合併）→ ops-post（選用）`。`ops-pre`／`ops-post` 只有裝了維運 kit（`agent-team-ops`）且 `tasks.md` 有 `[OPS:pre]`／`[OPS:post]` 任務時才會經過，由主對話派維運 Agent 執行，結果記在 `handoff.md` 的「## 維運紀錄」。沒有 `[BE]` 任務時跳過 `backend`，沒有 `[FE]` 任務時後端直接交 `integrating`。
 - architect 沒有待確認問題時，主對話直接提交並推送提案（不等 user 核准）；開發 Agent 每完成一項任務就 WIP commit 並 push；PR 前審查通過後，integrator 收尾時把 WIP commit 重切成功能 commit。
 - **流程中不固定停下等 user 確認**。主對話只在停下條件成立時問 user：釐不清的問題、規格免同步聲明要確認、退回超過上限、判定為高風險、維運步驟待核准或失敗、衝突或其他 blocker（完整清單見 `/ship-issue`「停下條件」）。
-- 同一目標（architect／後端／前端）退回上限 2 次，超過交給使用者；**integrator 檢查、PR 前審查、CI、PR 中評定的退回合併計算**。退回對象依發現所屬的端（`[BE]`／`[FE]`）決定。合併隊列失敗不退回，直接交給使用者（change 已歸檔）。
+- 同一目標（architect／後端／前端）退回上限 2 次，超過交給使用者；**integrator 檢查、PR 前審查、CI、PR 中評定的退回合併計算**。退回對象依發現所屬的端（`[BE]`／`[FE]`）決定。**同步主幹不算退回**：檢查前、收尾前、等 CI 前發現主幹衝突時，由主對話開始 merge、開發 Agent 解衝突，再從檢查重來；解不開才交給使用者。合併段失敗不退回，直接交給使用者（change 已歸檔）。
 
 ## 層層把關
 
@@ -76,7 +76,7 @@
 | PR 中 | AI 審核：內建 `/code-review` | 主對話，reviewer 評定 |
 | PR 中 | 安全審核：內建 `/security-review`（只在高風險時） | 主對話，reviewer 評定 |
 | PR 中 | 按風險審批：低／中自動往下，高停下等 user 回覆「合併」 | 主對話 |
-| 合併時 | 合併隊列：rebase 到最新主幹、重跑檢查與 CI，全綠才合併 | integrator「合併」 |
+| 合併時 | 取得合併鎖（同一個 repo 一次一個任務），把最新主幹 merge 進分支、重跑檢查與 CI，全綠才合併驗證過的 commit | integrator「合併」 |
 | 合併後（選用） | 維運 `[OPS:post]`：推送 `.env`、部署、DNS 等，部署後跑健康檢查；user 核准後執行 | 主對話派維運 Agent |
 
 PR 前審查通過後、開 PR 之前，另有選用的維運 `[OPS:pre]`（CI 需要的 secret、變數先到位），同樣經 user 核准；兩個維運步驟都只在裝了維運 kit 且有 `[OPS]` 任務時執行（見 `/ship-issue` 第 5.5、10.5 步與 `docs/ops-agents.md`）。
@@ -126,7 +126,7 @@ PR 前審查通過後、開 PR 之前，另有選用的維運 `[OPS:pre]`（CI �
 | 項目 | 值（依專案調整） |
 |------|------|
 | 合併方式 | `--merge`（保留重切後的功能 commit；repo 只允許 squash 或 rebase 時改成對應的 `gh pr merge` 旗標） |
-| CI 等待上限 | 30 分鐘（超過就停下回報，不視為通過） |
+| CI 等待上限 | 30 分鐘（每次等約 9 分鐘、分段等到上限；超過就停下回報，不視為通過） |
 | `/security-review` | 內建指令不接受參數，固定審查「目前分支 vs `origin` 預設分支」。主幹不是 `origin` 預設分支時改以 `/code-review high` 代替。需要能指定分支或 PR 的安全掃描時，可選裝官方 Claude Security plugin（`/claude-security`） |
 
 `gh` 需要有本 repo 的 merge 權限。

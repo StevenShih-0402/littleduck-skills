@@ -29,7 +29,7 @@ subagent 不能再派 subagent，也不能問 user，所以**所有要 user 決�
 | 維運步驟待核准：維運計畫要 user 核准；角色未啟用時，`[OPS:pre]` 要 user 手動完成 | 5.5、10.5 |
 | 維運步驟失敗（被網關拒絕、verify 或健康檢查失敗、已回滾） | 5.5、10.5 |
 | CI 失敗的原因是缺 secret／變數，且對應到 `[OPS]` 任務 | 7.1 |
-| 推送、開 PR、rebase 衝突、合併隊列檢查或 CI 失敗、CI 等待逾時、服務未啟動等 blocker | 任何一步 |
+| 主幹衝突解不開（見「同步主幹」）、合併段的衝突、檢查或 CI 失敗、CI 或合併鎖等待逾時、主幹持續前進、推送或開 PR 失敗、服務未啟動等 blocker | 任何一步 |
 
 除此之外**不要停下來問「要不要繼續」**。
 
@@ -38,6 +38,7 @@ subagent 不能再派 subagent，也不能問 user，所以**所有要 user 決�
 - 同一目標（architect／後端／前端）**最多退回 2 次**，以 `handoff.md` 的退回紀錄計數。以下來源**合併計算**：Osamu 檢查（4）、PR 前規格審查（5）、CI（7.1）、PR 中評定（7.5）。
 - **退回對象依發現所屬的端**：發現標 `[BE]` 或落在後端子目錄 → chika；`[FE]` 或落在前端子目錄 → yuma；需求問題 → hyuse。CI 失敗依失敗的 check 所檢查的子目錄判斷，判斷不了就退回後端（契約與 API 先於畫面）。
 - 第 3 次要退回時停下，向 user 摘要歷次退回原因，等待指示。
+- **同步主幹不算退回**：衝突是別的任務先合併造成的，不寫退回紀錄、不計入次數。合入主幹後檢查失敗才照一般退回處理。
 - **維運步驟失敗不算退回**：不計入次數、不退回任何 Agent，一律停下交給 user（見第 5.5、10.5 步）。
 - 同一項發現開發 Agent 已在 `handoff.md` 寫明不採納理由，之後又被回報：停下交給 user。
 - 退回給開發 Agent 時，prompt 帶 `handoff.md`（審查退回時加上 `review.md`）路徑、「**接續模式**」，以及「逐項修正，或在 `handoff.md` 寫明不採納理由」。**退回後端且修改動到 `openapi.yaml` 時，後端修完要再派前端**（接續模式）確認串接，再回到第 4 步；其餘修完一律回到**第 4 步**。
@@ -48,7 +49,20 @@ subagent 不能再派 subagent，也不能問 user，所以**所有要 user 決�
 - `review.md` 每輪都記錄「已審到」的 HEAD SHA。
 - **PR 前（第 5 步）**：第 1 輪範圍是 `origin/<base>...HEAD`；第 2 輪起是 `git diff <上一輪已審到的 SHA> HEAD`。
 - **PR 中（第 7 步）**：「已審到」記的是該輪的**收尾 HEAD**（`handoff.md` 最後一節收尾紀錄的值），不是審查當下的 HEAD。第 1 輪範圍是 `origin/<base>...HEAD`；第 2 輪起是 `<上一輪的收尾 HEAD>..HEAD`。PR 開好後 Osamu 收尾只重切收尾 HEAD 之後的 commit，所以它會一直是 HEAD 的祖先，這個範圍成立。
+- **第 2 輪起的範圍內有同步主幹的 merge commit 時**（`git -C <wt> rev-list --merges <已審到>..HEAD` 不為空），範圍會混入主幹的改動。以 `git -C <wt> diff --name-only origin/<base>...HEAD` 取得本分支改過的檔案，產生 patch 時加上 `-- <這些檔案>`，執行 `/code-review` 時也寫明只審這些檔案。
 - 派 Shiori 時一併給前幾輪的 `review.md`，已記錄過、判為不成立、開發者不採納的發現都不再重提。
+
+## 同步主幹
+
+Osamu 回報「**需同步主幹**」（第 4、6 步），或第 7.1 步試合併有衝突時執行。**不計入退回次數。**
+
+1. 確認 `git -C <wt> status --porcelain` 為空，記下 `git -C <wt> rev-parse HEAD`，執行 `git -C <wt> merge origin/<base>`，以 `git -C <wt> diff --name-only --diff-filter=U` 列出衝突檔案。沒有衝突就直接到第 4 點（merge 已自動提交）。
+2. **兩端之外的檔案**（例：根目錄的 README、`openspec/`）由你解，因為兩個開發 Agent 的寫入範圍都不含它們。兩邊的內容都保留，解完 `git -C <wt> add <檔案>`。這是「你不寫程式碼」的唯一例外。
+3. **各端的檔案**派該端的開發 Agent，先 `chika` 後 `yuma`，不平行。prompt 帶：「**同步主幹模式**」、change-id、`<wt>`、該端的衝突檔案清單。它們解完會 `git add`，不會提交。
+   - 任一 Agent 回報解不開（兩邊的行為互相矛盾）：執行 `git -C <wt> merge --abort`，確認 HEAD 沒變，停下把兩個版本的差異交給 user 決定。
+4. 把狀態區塊的階段改為 `integrating`、最後完成「同步主幹」、下一步「等待 integrator 檢查」、暫停原因「無」，並在 `handoff.md` 追加一行「同步主幹：<主幹的 short SHA>，衝突檔案 …」。
+5. 確認沒有未解的檔案，`git -C <wt> add openspec/changes/<change-id>/handoff.md` 後 commit，訊息 `merge: 同步主幹 <base>（<ISSUE-ID>）`，**一般 push，不 rebase、不 force push**。
+6. 回到**第 4 步**重新檢查。
 
 ---
 
@@ -101,6 +115,7 @@ Hyuse 回傳後，若有「待確認問題」，就問 user，把答案再派給
 
 派 `osamu`，帶入：change-id、`<wt>`、`<base>`、「**檢查**」。Osamu 會在兩個子目錄各自實際跑測試、lint、typecheck、migration，跑 `openspec validate`，並依 `CLAUDE.md` 的「## 執行驗證」與 `design.md` 的「## 執行驗證觀察點」把產品跑起來觀察，含指令與截圖觀察點（沒設定就記錄略過）。
 
+- **需同步主幹**：Osamu 在跑檢查之前試合併主幹，發現衝突 → 執行「同步主幹」。
 - **退回**：Osamu 會回報退回對象與第 N 次（狀態區塊已由 Osamu 改回並 push）。依「退回規則」處理。
 - **通過**：Osamu 已把狀態區塊改為 `reviewing`。
   - Osamu 回報了**規格免同步聲明**時，用 AskUserQuestion 逐條請 user 確認（列出目標、觸發路徑、理由）。user 不同意任何一條，就視同檢查失敗：在 `handoff.md` 追加退回紀錄、階段改回該聲明所屬那一端的開發階段，依「退回規則」退回。
@@ -139,8 +154,9 @@ Hyuse 回傳後，若有「待確認問題」，就問 user，把答案再派給
 
 派 `osamu`，帶入：change-id、`<wt>`、`<base>`、「**收尾**」。
 
+- Osamu 回報「**需同步主幹**」→ 執行「同步主幹」。
 - Osamu 回報「需重新檢查」（檢查之後除 `handoff.md`、`review.md` 外還有變動）→ 回到第 4 步。
-- **完成**：Osamu 已重切 commit（PR 已存在時只重切上次收尾之後的 commit）、以 `--force-with-lease` 推送、開好或沿用 PR（內文附 `review.md` 的 PR 備註），並把狀態區塊改為 `pr-checking` → 進第 7 步。
+- **完成**：Osamu 已重切 commit（PR 已存在時只重切上次收尾之後的 commit；其中有同步主幹的 merge commit 時不重切，一般 push）、推送、開好或沿用 PR（內文附 `review.md` 的 PR 備註），並把狀態區塊改為 `pr-checking` → 進第 7 步。
 
 ## 7. PR 中四項檢查（主對話執行）
 
@@ -148,11 +164,14 @@ Hyuse 回傳後，若有「待確認問題」，就問 user，把答案再派給
 
 ### 7.1 CI
 
-1. 先用 `gh pr view <PR 網址> --json statusCheckRollup` 看 PR 有沒有任何 check。剛開 PR 時 check 可能還沒登記，**等 30 秒再看一次**，兩次都是空清單才判定「無 CI」，記錄略過、往下走。
-2. 有 check 時執行 `timeout <CI 等待上限> gh pr checks <PR 網址> --watch --fail-fast`（上限見 `CLAUDE.md`「合併設定」，預設 30 分鐘），依 exit code 判讀：
-   - `0`：全綠，往下走。
-   - `124`（逾時）：停下回報 user，**不視為通過**。
-   - 其他非 0：有 check 失敗。執行 `gh pr checks <PR 網址>` 取得失敗的 check 名稱與連結。**先比對維運任務**：失敗原因是缺少某個 secret 或變數、而且對應到 `tasks.md` 的 `[OPS]` 任務（或第 0 步判定維運已安裝、但 architect 漏寫）時，不退回開發 Agent，停下回報 user（附失敗的 check、缺少的名稱與對應的任務）。其餘情況在 `handoff.md` 追加退回紀錄（原因寫失敗的 check 與連結），依「退回規則」退回對應的開發 Agent，**本輪 7.2 以後不做**。
+1. **先看主幹衝突**：執行 `bash .claude/skills/issue-integrator/scripts/base-sync.sh --base <base> --dir <wt>`。結束碼 `1` 是有衝突，執行「同步主幹」，**本輪 7.2 以後不做**；PR 衝突時 GitHub 不會執行 CI，等下去沒有結果。其他結束碼或腳本不存在就往下走，**沒有衝突時不合入**（留給合併段）。
+2. **分段等 CI**：執行 `bash .claude/skills/issue-integrator/scripts/ci-wait.sh --pr <PR 網址> --head "$(git -C <wt> rev-parse HEAD)"`，Bash timeout 設 600000，一次最多等 9 分鐘。腳本會先確認 PR 的 head 就是這個 commit。依結束碼判讀：
+   - `0`：全綠往下走；最後一行是「沒有 CI」時，記錄略過、往下走。
+   - `3`：還在跑，再執行一次。總次數上限是「CI 等待上限的分鐘數 ÷ 9，無條件進位」（上限見 `CLAUDE.md`「合併設定」，預設 30 分鐘為 4 次）；用完仍在跑就停下回報 user，**不視為通過**。
+   - `4`：等待期間主幹前進造成衝突，執行「同步主幹」，本輪 7.2 以後不做。
+   - `2`：停下回報錯誤訊息。
+   - 腳本不存在：以 `gh pr view <PR 網址> --json headRefOid,statusCheckRollup` 確認 head 與有沒有 check（空清單時等 30 秒再看一次，兩次都空才判定「無 CI」），再以 `timeout 540 gh pr checks <PR 網址> --watch --fail-fast` 分段等；`124` 是這一段時間到，其他非 0 是失敗。
+   - `1`：有 check 失敗，輸出列有名稱與連結。**先比對維運任務**：失敗原因是缺少某個 secret 或變數、而且對應到 `tasks.md` 的 `[OPS]` 任務（或第 0 步判定維運已安裝、但 architect 漏寫）時，不退回開發 Agent，停下回報 user（附失敗的 check、缺少的名稱與對應的任務）。其餘情況在 `handoff.md` 追加退回紀錄（原因寫失敗的 check 與連結），依「退回規則」退回對應的開發 Agent，**本輪 7.2 以後不做**。
 
 ### 7.2 AI 審核：內建 `/code-review`
 
@@ -206,9 +225,10 @@ Osamu 會歸檔（同步規格）、追加歸檔 commit、回寫 Linear。失敗
 
 派 `osamu`，帶入：change-id、`<wt>`、`<base>`、PR 網址、「**合併**」。
 
-Osamu 會模擬合併隊列：rebase 到最新主幹、在兩個子目錄重跑檢查、等 CI；全綠才合併，並同步 sub-issue 狀態。
+Osamu 會先取得合併鎖（同一個 repo 一次只有一個任務能合併，別的任務在合併時會等），再把最新主幹 merge 進分支、在兩個子目錄重跑檢查、等 CI；全綠才合併驗證過的那個 commit，並同步 sub-issue 狀態。結束或停下時會釋放鎖。
 
-- **rebase 衝突、rebase 後檢查或 CI 失敗**：Osamu 不會合併。**停下交給 user**，摘要失敗原因與衝突檔案。change 已歸檔，不退回開發 Agent。
+- **衝突、檢查或 CI 失敗、等鎖逾時、主幹持續前進**：Osamu 不會合併。**停下交給 user**，摘要失敗原因與衝突檔案。change 已歸檔，不退回開發 Agent。
+- **Osamu 中途中斷**（額度用完等）：重派同一段即可，同一個 change 會沿用原本的鎖。確定不再繼續時，執行 `bash .claude/skills/issue-integrator/scripts/merge-lock.sh release --change <change-id>`，別的任務才不用等它過期。
 
 ## 10.5 合併後維運：`[OPS:post]`（選用）
 
