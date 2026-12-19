@@ -123,6 +123,7 @@ openspec instructions <artifact> --change <change-id> --json   # 取各 artifact
 - 有 migration 的任務，要把 model 與 migration 寫在同一項，不要拆開。
 - 實作 `## 變異測試目標` 所列關鍵模組的任務，要在該項**點名為變異測試目標**（例：`- [ ] 2.3 [BE] 實作訂單狀態機轉換（變異測試目標：backend/orders/state_machine.py）`）。
 - 測試、lint、版本號 bump 的規範依專案 `CLAUDE.md`；前端的完成定義見 `/frontend-processor`。
+- 專案 `CLAUDE.md` 有「## 片段檔」時：要留下決策或變更紀錄的任務，寫明寫進本 issue 的片段檔；**不要排跳版號或改彙整檔的任務**，除非這張 issue 就是發版。
 
 ### tasks.md：維運任務
 

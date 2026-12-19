@@ -22,6 +22,7 @@ subagent 不能再派 subagent，也不能問 user，所以**所有要 user 決�
 | 情況 | 在哪一步 |
 |------|----------|
 | `CLAUDE.md` 沒有「## agent-team 設定」或缺欄位 | 0 |
+| 既有進度無法自動接續（有未提交的修改、分支分岔、merge 或 rebase 做到一半、單人流程正在使用等），或上一個 session 可能還在跑 | 0 |
 | issue 或程式碼釐不清的問題（含 Hyuse 的待確認問題） | 0、2 |
 | 規格免同步聲明要確認 | 4 |
 | 同一目標的退回會超過上限 | 見「退回規則」 |
@@ -70,17 +71,40 @@ Osamu 回報「**需同步主幹**」（第 4、6 步），或第 7.1 步試合�
 1. 讀本 repo `CLAUDE.md` 的「## agent-team 設定」：**結構**必須是 `single-side`，且有主幹、worktree 根目錄、端（`backend` 或 `frontend`）、程式碼目錄。缺段落、缺欄位或結構不符就停下，告訴 user 要補哪幾個欄位（格式見 `docs/multi-agent-workflow.md`）。
 2. 載入 Linear MCP（`ToolSearch("select:mcp__linear__get_issue")`），讀 `$ARGUMENTS` 的每一張 issue。
 3. **判定主 issue**：做法同 `issue-reader` 步驟 2-1。傳入的是 sub-issue 時，用 AskUserQuestion 問 user 要以 parent 還是這張為主 issue；有 sub-issue 就一併列入。
-4. **決定 code、label、分支名、change-id**：
+4. **偵測既有進度**：執行 `bash .claude/skills/issue-integrator/scripts/ship-state.sh --issue <主 issue> --base <base> --wt-root <worktree 根目錄>`，依結束碼處理：
+   - `0`（全新）：繼續第 5 點。
+   - `3`（可接續）：照「中斷後接續」做，**不重新決定** code、分支與 change-id。
+   - `4`（已合併）：執行 `bash .claude/skills/issue-integrator/scripts/merge-lock.sh release --change <change-id>`（不是自己的鎖就不會動），回報已完成與可移除的 worktree，結束。
+   - `1`：停下，把輸出的原因與檔案交給 user。**不自行 commit、stash、還原或刪除任何東西**。
+   - `2`：停下回報錯誤訊息。
+   - 腳本不存在：`openspec/changes/` 已有同一張 issue 的 change，或已有同名分支、同名 worktree 時，停下回報 user，不要覆蓋。
+5. **決定 code、label、分支名、change-id**：
    - code：issue description 的 `code:` 行；沒有就依標題推一個 kebab-case，並**告知 user**（多張 issue 時用 AskUserQuestion 讓 user 選）。
    - label：issue 的 label 轉小寫（`feature`、`fix` 等）。
    - 分支：`<label>/<ISSUE-ID>-<code>`，ISSUE-ID 維持大寫，Linear automation 靠它辨識 issue。
    - change-id：`<issue-id 小寫>-<code>`，例：`eng-123-order-export`。OpenSpec CLI 只接受小寫。
-5. **`repos` 固定為「## agent-team 設定」的端**，不必問 user。
-6. **偵測維運 Agent**（`ops` 參數，會傳給 Hyuse）：
+6. **`repos` 固定為「## agent-team 設定」的端**，不必問 user。
+7. **偵測維運 Agent**（`ops` 參數，會傳給 Hyuse）：
    - 在 `.claude/agents/*.md` 找角色標記 `<!-- littleduck-role: service-ops -->` 與 `<!-- littleduck-role: host-ops -->`，**只看標記、不看檔名**。兩個都沒有就是 `ops：未安裝`，不跑 `ldops`，之後第 5.5、10.5 步一律跳過。
    - 有標記的角色各跑一次 `.claude/skills/ops-gateway/bin/ldops status <角色>`：已啟用就記下「可用」的目標；未啟用、設定有誤或指令失敗都記為未啟用。只有一個角色有標記時，另一個記為「未安裝」。
    - 組成一行，例：`ops：service-ops 已啟用（github）；host-ops 未啟用`。偵測結果只是告知，不必問 user。
-7. `openspec/changes/` 已有同名 change 或**同一張 issue 的 change**（例：先前用 `/issue-reader` 建的），或已有同名分支、同名 worktree 時，停下回報 user，不要覆蓋。
+
+### 中斷後接續
+
+額度用完、關機或關掉 session 之後，重新執行同一個 `/ship-issue <id>` 就會接著做，不必另外下指令。進度只看 `handoff.md` 的狀態區塊、`tasks.md` 與 git，不看對話記憶。`ship-state.sh` 結束碼 `3` 時：
+
+1. **確認沒有別的 session 在跑**：`idle_minutes` 小於 15 時，用 AskUserQuestion 問 user 上一個 session 是否已經關閉。兩個 session 同時做同一張 issue 會互相覆蓋。
+2. `step` 為 `rebuild`：在 repo 根目錄執行 `command` 的內容重建 worktree，照第 1 步完成環境準備，再執行一次 `ship-state.sh`。
+3. `push` 為 `yes`：先在 worktree 一般 `git push -u origin <branch>`，不 force push。
+4. `paused` 是「維運步驟失敗」或提到要 user 處理時，先把原因告訴 user，確認處理好了才往下。
+5. label、code 取自變更目錄的 `.linear.md`（還沒有這個檔時照第 5 點決定，但分支與 change-id 沿用腳本輸出的值），並照第 7 點偵測維運 Agent。
+6. 用一兩句話告訴 user 要從哪一步接續，**不等回覆**，跳到 `step` 那一步：
+   - 第 2 步：派 Hyuse 時說明變更目錄可能已有寫到一半的檔案，請它補齊或修訂。
+   - 第 3 步：派開發 Agent 時帶「**接續模式**」。
+   - 第 5 步：`handoff.md` 最近一節檢查紀錄有規格免同步聲明時，先照第 4 步請 user 確認，因為上次的答案沒有留下紀錄。
+   - 第 7 步：從 7.1 重新開始，不沿用上次的 CI 結果。
+   - 第 8 步：低、中風險直接往下；高風險重新向 user 摘要，等待回覆「合併」。
+   - 第 10 步：重派 Osamu「合併」，同一個 change 會沿用原本的合併鎖。
 
 ## 1. 建 worktree
 

@@ -91,7 +91,7 @@ git switch -c <branch>          # 交接檔的 branch，例：feature/ENG-99-ver
 | 外部服務未就緒 | 資料庫、容器、第三方服務未啟動或缺憑證時，**提示 user 自行處理，不要代為啟動服務或處理憑證**；受此阻擋的部分照下方 env-blocked 註記 |
 | 相依 | 只加 `design.md` 決定要用的套件，別順手多裝 |
 | 註解 | 一律**繁體中文** |
-| 版本 | change 含版本 bump 時，依專案 `CLAUDE.md` 的同步規則，所有出現版號的地方一起改；`CHANGELOG.md` 等檔案**存在時**才補，不存在不要為此新建 |
+| 版本 | change 含版本 bump 時，依專案 `CLAUDE.md` 的同步規則，所有出現版號的地方一起改；`CHANGELOG.md` 等檔案**存在時**才補，不存在不要為此新建。專案 `CLAUDE.md` 有「## 片段檔」時改照該段：寫進本 issue 自己的檔案，不改彙整檔、不跳版號，除非這次就是發版 |
 
 > greenfield 注意：某項工具（lint 設定、測試骨架）**若本 change 之前還沒建立**，
 > 就依 `tasks.md` 把它一併建起來，不要因為「專案還沒有」就跳過 lint／測試。

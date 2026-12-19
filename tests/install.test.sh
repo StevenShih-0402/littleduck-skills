@@ -133,6 +133,11 @@ test_kit_installs_runnable_integrator_scripts() {
         # Assert
         assert_contains "${OUT}" "merge-lock: 取得（a-1" "${kit}"
         assert_contains "${OUT}" "merge-lock: 已釋放" "${kit}"
+        # Act：排隊鎖
+        OUT="$(HEAVY_LOCK_FILE="${TARGET}/heavy.lock" bash "${TARGET}/.claude/skills/issue-integrator/scripts/heavy-lock.sh" run -- echo 執行了 2>&1)"
+        # Assert
+        assert_contains "${OUT}" "執行了" "${kit}"
+        assert_contains "${OUT}" "來源 指令" "${kit}"
     done
 }
 

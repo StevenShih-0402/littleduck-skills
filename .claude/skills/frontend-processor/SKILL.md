@@ -26,6 +26,12 @@ description: 多 Agent 流程的前端實作（前端 Agent；single-side 宣告
 
 套件安裝、型別與 API client 產生、mock、lint、typecheck、test 的實際指令，**一律以專案 `CLAUDE.md`（「## 檢查指令」的前端欄）與本 change 的 `design.md` 為準**，在 `<frontend-dir>` 執行。兩份都沒寫某項指令時，**停下回報缺少哪一項**，不要自行猜指令（subagent 不能問 user，由主對話去問）。本 skill 以下只寫「跑 lint」「跑測試」，不寫具體工具。
 
+**重型指令要排隊**：測試、型別檢查、編譯等吃記憶體的指令，依 repo 根目錄的 `.claude/skills/issue-integrator/heavy-commands.md` 執行（第一次跑之前先讀），同一台機器一次只跑一個。該檔不存在就直接執行。
+
+### 片段檔與版號
+
+專案 `CLAUDE.md` 有「## 片段檔」時，決策紀錄與變更紀錄寫進**本 issue 自己的檔案**（例：`docs/decisions/<ISSUE-ID>.md`；後端已建立就接著往下加），路徑與格式照該段；跟用到它的那項任務一起 commit。**不要改彙整檔**（例：`docs/DECISIONS.md`、`CHANGELOG.md`），**也不要跳版號**，除非 `tasks.md` 寫明這次就是發版。並行的任務才不會每次都衝突在同一個地方。
+
 ---
 
 ## 同步主幹模式

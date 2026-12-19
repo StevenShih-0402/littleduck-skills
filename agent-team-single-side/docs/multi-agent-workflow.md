@@ -173,6 +173,7 @@ wt/eng-123-order-export/openspec/changes/eng-123-order-export/
 | 停下條件 | 時機 | 你要看什麼 |
 | --- | --- | --- |
 | 設定不完整 | `/ship-issue` 開始時 | 補「## agent-team 設定」缺的欄位 |
+| 無法自動接續 | 重新執行 `/ship-issue` 時 | 未提交的檔案、分岔的分支或做到一半的 merge 要怎麼處理；上一個 session 是否已關閉 |
 | 待確認問題 | Hyuse 提案時 | 回答 Hyuse 列出的問題 |
 | 規格免同步聲明 | Osamu 檢查通過後 | 聲明的目標、觸發路徑與理由是否成立 |
 | 維運步驟待核准 | 第 5.5、10.5 步（只有裝了維運 kit 且有 `[OPS]` 任務） | 計畫每一步做什麼、diff、verify、rollback；角色未啟用時照任務行的單行指令手動完成 |
@@ -182,6 +183,24 @@ wt/eng-123-order-export/openspec/changes/eng-123-order-export/
 | 主幹衝突解不開 | 檢查前、收尾前、等 CI 前 | 兩邊把同一個行為改成不同樣子，決定以誰為準 |
 | 合併段失敗 | 歸檔之後 | 衝突檔案、失敗的檢查，或等鎖逾時時的持有者 |
 | 其他 blocker | 任何時候 | 失敗原因 |
+
+## 升級：片段檔、重型指令排隊與中斷後接續
+
+適用於在這個版本之前就安裝的專案。重跑 `install.sh agent-team-single-side <repo>` 會更新角色 skill 與腳本（新增 `heavy-lock.sh`、`ship-state.sh`）。**重型指令排隊更新後就會生效**；其餘要手動合併：
+
+| 檔案 | 要合併的部分 | 沒合併時 |
+| --- | --- | --- |
+| `.claude/commands/ship-issue.md` | 第 0 步的「偵測既有進度」與「中斷後接續」；「停下條件」新增的一列 | 遇到既有分支照舊停下 |
+| `CLAUDE.md` | 「## 重型指令」「## 片段檔」 | 重型指令用預設範圍；不使用片段檔 |
+
+把既有專案改成片段檔：
+
+1. **決策紀錄**：`docs/DECISIONS.md` 保留不動，在檔頭加一行「之後的決策見 `docs/decisions/`」。不要拆舊紀錄，拆了只會多一次大衝突。
+2. **變更紀錄與版號**：把「每個 PR 跳版號」的規定改成發版時才跳。沒有 `CHANGELOG.md` 的專案可以刪掉那一列，只採用決策紀錄。
+3. 專案文件中叫人「記到 `docs/DECISIONS.md`」的句子一起改，否則 Agent 會收到兩種說法。
+4. 在沒有並行任務時合併這次修改；進行中的任務先走完。
+
+排隊鎖的鎖檔在 `~/.cache/littleduck/heavy.lock`，同一個使用者的所有專案共用。查看誰在使用：`bash .claude/skills/issue-integrator/scripts/heavy-lock.sh status`。持有者結束或被強制關閉時會自動釋放，不需要手動清除。容器或其他機器裡執行的指令不在範圍內。
 
 ## 升級：提早同步主幹、合併鎖與分段等 CI
 

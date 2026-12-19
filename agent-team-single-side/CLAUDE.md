@@ -31,6 +31,25 @@
 | migration 正反向 | `<指令或「無」>` |
 | API schema 產出 | `<指令或「無」>` |
 
+## 重型指令
+
+會吃滿記憶體的指令經過排隊鎖執行：同一台機器上的所有專案、所有任務一次只跑一個，後到的等前一個結束。列出這個專案的重型指令；不需要排隊就寫「無」。
+
+- 測試、型別檢查、編譯、變異測試
+
+## 片段檔
+
+決策紀錄與變更紀錄**一個 issue 一個檔**。大家都往同一個檔案尾端加內容時，並行的任務幾乎每次都會衝突；各寫各的就不會。用不到的列刪掉；整段刪掉代表專案不採用。
+
+| 類型 | 寫在 | 不直接改 |
+|------|------|------|
+| 決策紀錄 | `docs/decisions/<ISSUE-ID>.md`，永久保留，不合併 | `docs/DECISIONS.md`（採用前的舊紀錄） |
+| 變更紀錄 | `changelog.d/<ISSUE-ID>.md`，發版時合併後刪除 | `CHANGELOG.md` |
+
+- 檔案第一行是 `# <ISSUE-ID> <標題>`；決策逐條寫「日期、決定、理由」，變更逐條寫使用者看得懂的一句話。推翻舊決定時，寫明是哪一筆，不改舊檔。
+- 沒有值得記的就不用建檔。
+- **版號只在發版時跳，不在每個 PR 跳。** 發版是獨立的 issue：把 `changelog.d/` 的內容合併成 `CHANGELOG.md` 的新版本條目、刪掉片段檔，再同步所有出現版號的地方。發版期間不要並行第二個發版。
+
 ## Worktree 慣例
 
 - 每個 issue **一份** worktree：`<worktree 根目錄>/<change-id>`，從主幹開分支：`git worktree add -b <branch> wt/<change-id> origin/<主幹>`。
@@ -181,4 +200,4 @@ integrator「檢查」會對關鍵模組跑變異測試，確認 Agent 產出的
 | 只想單點實作 | 單點呼叫開發 Agent（例：「Yuma 執行 /frontend-processor <change-id>」） |
 | 單人照舊 | `/issue-reader` → `/issue-processor` → `/issue-solver` |
 
-兩條流程**不可同時操作同一張 issue**。
+兩條流程**不可同時操作同一張 issue**。`/ship-issue` 中斷後，重新執行同一個指令就會從中斷的步驟接續；同一張 issue 不要在兩個 session 同時執行。
