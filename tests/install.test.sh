@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # tests/install.test.sh
-# install.sh 的 agent-team kit 選項測試：舊選項報錯、兩種 kit 各裝自己的骨架、角色 skill、重跑行為，以及維運 kit 合併 settings.json 後的秘密防護。
+# install.sh 的 agent-team kit 選項測試：舊選項報錯、兩種 kit 各裝自己的骨架、角色 skill、重跑行為，維運 kit 合併 settings.json 後的秘密防護，以及 Agent 的 Linear 工具授權。
 #
 # 執行：bash tests/install.test.sh
 # 每個 test_* 在獨立的暫存目錄執行，以本地 clone 模式呼叫 install.sh，不連網。
@@ -534,6 +534,59 @@ test_ops_kit_rerun_updates_gateway_but_keeps_hook() {
         "$(cat "${REPO_DIR}/.claude/skills/ops-gateway/SKILL.md")" "網關更新為新版"
     assert_eq "$(cat "${TARGET}/.claude/hooks/guard-ops.sh")" "edited" "hook 不覆寫"
     assert_contains "${OUT}" "略過（已存在）：.claude/hooks/guard-ops.sh" "回報略過"
+}
+
+# ---------- Linear 工具授權 ----------
+
+# linear_tools_in <檔案...>：印出檔案中提到的 Linear MCP 工具全名，去重、一行一個
+linear_tools_in() {
+    grep -ohE 'mcp__linear__[A-Za-z_]+' "$@" | sort -u
+}
+
+# granted_linear_tools <Agent 定義>：印出 frontmatter 的 tools 授權的 Linear 工具，一行一個
+granted_linear_tools() {
+    sed -n 's/^tools: //p' "$1" | tr -d ' ' | tr ',' '\n' | grep '^mcp__linear__' | sort -u
+}
+
+# assert_role_tools_granted <kit> <角色> <skill...>：依角色標記找出 Agent 定義，skill 用到的 Linear 工具都要有授權
+assert_role_tools_granted() {
+    local kit="$1" role="$2" agent skill used missing files=()
+    shift 2
+    agent="$(grep -l "littleduck-role: ${role} " "${TARGET}"/.claude/agents/*.md)"
+    for skill in "$@"; do
+        files+=("${TARGET}/.claude/skills/${skill}/SKILL.md")
+    done
+    used="$(linear_tools_in "${files[@]}")"
+    assert_ne "${used}" "" "${kit} ${role} 的 skill 用到的 Linear 工具"
+    missing="$(comm -23 <(printf '%s\n' "${used}") <(granted_linear_tools "${agent}") | tr '\n' ' ')"
+    assert_eq "${missing}" "" "${kit} 的 $(basename "${agent}") 缺少工具："
+}
+
+test_agents_are_granted_the_linear_tools_their_skills_call() {
+    # Arrange
+    local kit
+    for kit in agent-team-fullstack agent-team-single-side; do
+        rm -rf "${TARGET}" && mkdir -p "${TARGET}"
+        # Act
+        run_install "${kit}" "${TARGET}"
+        # Assert
+        assert_eq "${CODE}" 0 "${kit} 結束碼"
+        assert_role_tools_granted "${kit}" architect issue-architect issue-reader
+        assert_role_tools_granted "${kit}" integrator issue-integrator issue-processor issue-solver
+    done
+}
+
+test_kits_install_no_retired_linear_tool_names() {
+    # Arrange：Linear MCP 改名前的工具是 snake_case，改名後以大寫開頭
+    local kit
+    for kit in agent-team-fullstack agent-team-single-side; do
+        rm -rf "${TARGET}" && mkdir -p "${TARGET}"
+        # Act
+        run_install "${kit}" "${TARGET}"
+        # Assert
+        assert_eq "${CODE}" 0 "${kit} 結束碼"
+        assert_eq "$(cd "${TARGET}" && grep -rlE 'mcp__linear__[a-z]' .claude | sort | tr '\n' ' ')" "" "${kit} 仍有舊工具名稱的檔案："
+    done
 }
 
 # ---------- 執行 ----------

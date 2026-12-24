@@ -31,8 +31,10 @@ description: 從 Linear issue 代號產生 OpenSpec 提案：讀 issue → 檢�
 1. **Linear MCP 工具是 deferred**，先載入 schema 才能呼叫：
 
    ```
-   ToolSearch("select:mcp__linear__get_issue,mcp__linear__save_issue,mcp__linear__list_issues,mcp__linear__list_issue_statuses")
+   ToolSearch("select:mcp__linear__RetrieveEntities,mcp__linear__UpdateIssue")
    ```
+
+   參數寫法見同目錄的 `linear-tools.md`，**呼叫前先讀**。
 
    若 Linear MCP 未連線（`/mcp` 顯示斷線），**中止並請 user 先在 Claude Code 內執行 `/mcp` →
    `linear` → `Authenticate`**，不要自行嘗試其他憑證途徑。
@@ -56,7 +58,7 @@ description: 從 Linear issue 代號產生 OpenSpec 提案：讀 issue → 檢�
 
 ## 步驟 2：讀取 issue、判定主 issue、檢查格式
 
-對每張 issue 呼叫 `mcp__linear__get_issue`。
+對每張 issue 呼叫 `mcp__linear__RetrieveEntities`，一次取回標題、description、label、parent 與 sub-issue。
 
 ### 2-1 判定主 issue（parent / sub-issue）
 
@@ -67,7 +69,7 @@ Linear issue 可能是「一張最上層 issue 底下掛多個 sub-issue」的�
 | 情況 | 處置 |
 |------|------|
 | 傳入的 issue **有 parent** | **停下來用 AskUserQuestion 問 user**：改以 parent（`ENG-xx`）為主 issue，還是就地處理這張 sub-issue。**不要自行決定**——這決定了分支名與 Linear automation 會動到哪張 issue。user 選 parent 就把主 issue 換成 parent，並對它重跑本小節（parent 之上還有 parent 時同樣處理） |
-| 傳入的 issue **有 sub-issue** | 它就是主 issue。用 `mcp__linear__list_issues`（以 parent 過濾）或 `get_issue` 回傳的子項清單，取得**所有 sub-issue 的標題與 description** 作為步驟 3 的需求輸入。sub-issue 底下還有下一層就整棵讀進來，並把**最底層那批**當成分析回填的落點 |
+| 傳入的 issue **有 sub-issue** | 它就是主 issue。從它的 `subIssues` 取得**所有 sub-issue 的標題與 description** 作為步驟 3 的需求輸入；清單沒有一次給完時，要繼續讀到完。sub-issue 底下還有下一層就整棵讀進來，並把**最底層那批**當成分析回填的落點 |
 | 兩者皆無 | 一般 issue，整份 `analyze_template.md`（引言區塊 + 調查結果 + 實作決策）都寫在這張 |
 
 判定完成後，在對話中宣告最終的**主 issue**與**sub-issue 清單**（含各層要寫哪些區塊）。
@@ -87,7 +89,7 @@ Linear issue 可能是「一張最上層 issue 底下掛多個 sub-issue」的�
 **自動補齊 `code:`**：以 issue 標題推導 kebab-case 英文短代號（例：「新增回傳版本號的 API」→
 `version-api`；「檔案上傳加上 25MB 大小限制」→ `upload-size-limit`）。推導後：
 
-1. 用 `mcp__linear__save_issue` 把 `code: <推導值>` **插在標題敘述之後、原 description 之前**，
+1. 用 `mcp__linear__UpdateIssue` 把 `code: <推導值>` **插在標題敘述之後、原 description 之前**，
    保留原內容不動。
 2. 在對話中明確告知：「ENG-xx 缺 `code:`，已依標題補為 `<值>` 並寫回 Linear」——**必須讓 user 看到**，
    因為這個值決定分支名。
@@ -151,7 +153,7 @@ stage: proposed
 
 ## 步驟 5：回填調查結果，狀態轉 In Progress
 
-依 `linear/analyze_template.md` 的區塊組出內容，用 `mcp__linear__save_issue` 更新 description：
+依 `linear/analyze_template.md` 的區塊組出內容，用 `mcp__linear__UpdateIssue` 更新 description（會取代整份內容，所以要連同原文一起寫）：
 **原 question 內容一律保留，以水平線 `---` 分隔後接上新內容**。
 
 **有 sub-issue 時，區塊分兩層寫**（這是為了讓最上層保持乾淨的總覽、細節各歸各的）：
@@ -173,8 +175,8 @@ stage: proposed
 
 多張主 issue 時，各自的 description 都要寫，並在文中交叉引用另一張的代號。
 
-接著把狀態改為 **In Progress**（`mcp__linear__save_issue` 的 `state`）——**主 issue 與其底下的每一張
-sub-issue 都要轉**。若團隊沒有同名狀態，先用 `mcp__linear__list_issue_statuses` 取實際清單，
+接著把狀態改為 **In Progress**（`mcp__linear__UpdateIssue` 的 `state`）——**主 issue 與其底下的每一張
+sub-issue 都要轉**。若團隊沒有同名狀態，先用 `mcp__linear__RetrieveEntities` 讀團隊的狀態清單，
 選語意最接近的「進行中」類狀態並在報告中說明。
 
 ---

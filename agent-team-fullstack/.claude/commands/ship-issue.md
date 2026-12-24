@@ -70,7 +70,7 @@ Osamu 回報「**需同步主幹**」（第 4、6 步），或第 7.1 步試合�
 ## 0. 讀設定與 issue、決定參數
 
 1. 讀本 repo `CLAUDE.md` 的「## agent-team 設定」：**結構**必須是 `fullstack`，且有主幹、worktree 根目錄、後端子目錄、前端子目錄。缺段落、缺欄位或結構不符就停下，告訴 user 要補哪幾個欄位（格式見 `docs/multi-agent-workflow.md`）。
-2. 載入 Linear MCP（`ToolSearch("select:mcp__linear__get_issue")`），讀 `$ARGUMENTS` 的每一張 issue。
+2. 載入 Linear MCP（`ToolSearch("select:mcp__linear__RetrieveEntities")`），讀 `$ARGUMENTS` 的每一張 issue，參數見 `.claude/skills/issue-reader/linear-tools.md`。
 3. **判定主 issue**：做法同 `issue-reader` 步驟 2-1。傳入的是 sub-issue 時，用 AskUserQuestion 問 user 要以 parent 還是這張為主 issue；有 sub-issue 就一併列入。
 4. **偵測既有進度**：執行 `bash .claude/skills/issue-integrator/scripts/ship-state.sh --issue <主 issue> --base <base> --wt-root <worktree 根目錄>`，依結束碼處理：
    - `0`（全新）：繼續第 5 點。

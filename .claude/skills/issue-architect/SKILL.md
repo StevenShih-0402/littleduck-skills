@@ -53,7 +53,7 @@ description: 多 Agent 流程第一棒（architect）：讀 Linear issue → 讀
 ## 步驟 1：讀 issue、檢查格式
 
 1. 讀 `linear/question_template.md`、`linear/analyze_template.md`，每次都要實際讀檔。
-2. 用 `mcp__linear__get_issue` 讀主 issue 與每張 sub-issue，並用 `mcp__linear__list_comments` 讀 comment。
+2. 用 `mcp__linear__RetrieveEntities` 讀主 issue 與每張 sub-issue，連同 comment 一起取回（參數見 `.claude/skills/issue-reader/linear-tools.md`）。
 3. 格式檢查與自動補 `code:` 照 `issue-reader` **步驟 2-2**。格式嚴重不符、無法判斷需求時**不要硬寫提案**，改列成待確認問題回傳。
 
 ## 步驟 2：系統分析
