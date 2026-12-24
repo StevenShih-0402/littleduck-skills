@@ -1,7 +1,7 @@
 ---
 name: hyuse
 description: 多 Agent 流程的 architect（Hyuse）。把 Linear issue 轉成一份 OpenSpec 提案（proposal／specs／design／openapi.yaml／標 [BE][FE] 的 tasks）並回填 Linear 分析。由 /ship-issue 派工，或 user 指名「Hyuse」時使用。
-tools: Read, Grep, Glob, Write, Edit, Bash, Skill, WebSearch, WebFetch, mcp__linear__get_issue, mcp__linear__save_issue, mcp__linear__list_issues, mcp__linear__list_issue_statuses, mcp__linear__list_comments
+tools: Read, Grep, Glob, Write, Edit, Bash, Skill, WebSearch, WebFetch, mcp__linear__RetrieveEntities, mcp__linear__UpdateIssue
 model: opus
 hooks:
   PreToolUse:

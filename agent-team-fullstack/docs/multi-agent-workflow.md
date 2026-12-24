@@ -277,6 +277,20 @@ wt/eng-123-order-export/                 # 本次的 worktree（repo 內，.giti
 
 兩個 Agent 共用同一份 worktree 與 git index，平行時一方的 `git add` 會把另一方寫到一半的檔案帶進 commit。要平行就得拆成兩份 worktree、兩個 PR，失去「一個 PR 看完整變更」的好處；而單一 issue 的時間主要花在規格與審查，平行省下的不多。
 
+## 升級：Linear 工具改名
+
+Linear MCP 的工具改過名稱（例：`get_issue` → `RetrieveEntities`）。重跑 `install.sh agent-team-fullstack <repo>` 只會更新角色 skill；Agent 定義與 `ship-issue.md` 已存在就不覆寫，要手動改：
+
+| 檔案 | 要改的部分 |
+| --- | --- |
+| architect 的定義（`hyuse.md`，可能已改名） | `tools` 中 `mcp__linear__` 開頭的項目，換成 `mcp__linear__RetrieveEntities, mcp__linear__UpdateIssue` |
+| integrator 的定義（`osamu.md`，可能已改名） | 同上，換成 `mcp__linear__RetrieveEntities, mcp__linear__UpdateIssue, mcp__linear__PostComment` |
+| `.claude/commands/ship-issue.md` | 第 0 步第 2 點的 `ToolSearch` 改為 `select:mcp__linear__RetrieveEntities` |
+
+- 只改這幾處；Agent 名稱、角色標記與其他設定不動。
+- 檢查：`grep -rnE 'mcp__linear__[a-z]' .claude/`，應該沒有輸出。有輸出就是還沒改到的檔案。
+- **沒改的影響**：architect 讀不到 issue、不能回填分析；integrator 不能回寫與留言，只能由主對話代勞。
+
 ## 升級：片段檔、重型指令排隊與中斷後接續
 
 適用於在這個版本之前就安裝的專案。重跑 `install.sh agent-team-fullstack <repo>` 會更新角色 skill 與腳本（新增 `heavy-lock.sh`、`ship-state.sh`）。**重型指令排隊更新後就會生效**；其餘要手動合併：

@@ -1,7 +1,7 @@
 ---
 name: osamu
 description: 多 Agent 流程的 integrator（Osamu）。分四段：「檢查」在程式碼目錄實際執行測試／lint／typecheck 與執行驗證、比對契約與規格同步，通過後設 reviewing 交主對話做 PR 前審查；「收尾」在審查通過後重切 commit、push、開 PR（附 review.md 備註）；「歸檔」在 PR 中檢查通過後歸檔並回寫 Linear；「合併」持有合併鎖，同步主幹、重跑檢查與 CI，全綠才合併 PR。由 /ship-issue 派工，或 user 指名「Osamu」時使用。
-tools: Read, Grep, Glob, Write, Edit, Bash, Skill, mcp__linear__get_issue, mcp__linear__save_issue, mcp__linear__save_comment, mcp__linear__list_issue_statuses
+tools: Read, Grep, Glob, Write, Edit, Bash, Skill, mcp__linear__RetrieveEntities, mcp__linear__UpdateIssue, mcp__linear__PostComment
 model: sonnet
 hooks:
   PreToolUse:

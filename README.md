@@ -123,7 +123,7 @@ skill 的相依寫在 repo 根目錄的 `install.deps`；新增 skill 時若它�
 - 角色 skill（`issue-architect`、`issue-integrator`、`backend-processor`、`frontend-processor`、`custom-review` 與其相依）和其他 skill 一樣**每次重跑都覆寫更新**，請勿在專案內直接修改。
 - **Agent 名稱可以改**（改定義檔檔名、`name`、`CLAUDE.md` 的 Agent 表與 `ship-issue.md`）。角色 skill 只用角色稱呼、不寫 Agent 名稱，hook 的參數也是角色（`architect`、`integrator`、`backend`、`frontend`），所以重跑 installer 後不必再改 `.claude/skills/`。**改名後可以放心重跑 installer**：每份 Agent 定義在 frontmatter 後有一行角色標記 `<!-- littleduck-role: <角色> -->`，改名時保留這一行。installer 依角色判斷：同名檔或同角色的定義已存在就不建立該範本，並在輸出逐檔說明略過原因；缺少的角色才會補建。標記出現前安裝、沒有標記的舊定義仍照舊整組略過，補上標記後即可逐角色補建。
 - **並行與中斷**：測試、編譯等重型指令經過排隊鎖，同一台機器的所有專案一次只跑一個；決策與變更紀錄可改成一個 issue 一個檔，避免並行時衝突；`/ship-issue` 中斷後重新執行同一個指令就會接續。
-- **既有專案升級**：提早同步主幹、合併鎖、分段等 CI、排隊鎖與判斷進度的腳本隨 `issue-integrator` skill 更新，重跑 installer 就有；`ship-issue.md`、`CLAUDE.md` 等要手動合併的段落見 `docs/multi-agent-workflow.md` 的「升級」一節。
+- **既有專案升級**：提早同步主幹、合併鎖、分段等 CI、排隊鎖與判斷進度的腳本隨 `issue-integrator` skill 更新，重跑 installer 就有；`ship-issue.md`、`CLAUDE.md` 等要手動合併的段落見 `docs/multi-agent-workflow.md` 的「升級」一節。Linear MCP 工具改名後，Agent 定義的 `tools` 也要手動改，見同文件的「升級：Linear 工具改名」。
 - 完整說明見 kit 內的 `docs/multi-agent-workflow.md`。
 
 ```bash

@@ -305,7 +305,7 @@ bash <scripts>/merge-lock.sh acquire --change <change-id> --pr <PR 網址> --wai
 
 ### D3. 同步 Linear
 
-合併完成後，用 `mcp__linear__get_issue` 讀主 issue 目前的狀態（由 Linear automation 依 PR 合併轉換）。`.linear.md` 的 `sub_issues` 不是 `-` 時，把每一張 sub-issue 的狀態改成和主 issue 相同（`mcp__linear__save_issue` 的 `state`）。主 issue 還沒轉換時，等 30 秒再讀一次；仍未轉換就在報告註明「主 issue 狀態未自動轉換，sub-issue 未同步」，不手動改主 issue。
+合併完成後，用 `mcp__linear__RetrieveEntities` 讀主 issue 目前的狀態（由 Linear automation 依 PR 合併轉換）。`.linear.md` 的 `sub_issues` 不是 `-` 時，把每一張 sub-issue 的狀態改成和主 issue 相同（`mcp__linear__UpdateIssue` 的 `state`；參數見 `.claude/skills/issue-reader/linear-tools.md`）。主 issue 還沒轉換時，等 30 秒再讀一次；仍未轉換就在報告註明「主 issue 狀態未自動轉換，sub-issue 未同步」，不手動改主 issue。
 
 回報：
 

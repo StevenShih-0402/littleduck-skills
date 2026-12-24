@@ -28,11 +28,14 @@ description: 收尾 OpenSpec 提案：專案有 openspec/spec-sync.yaml 時先�
 1. **Linear MCP 工具是 deferred**，先載入 schema 才能呼叫：
 
    ```
-   ToolSearch("select:mcp__linear__save_comment,mcp__linear__save_issue,mcp__linear__list_issue_statuses")
+   ToolSearch("select:mcp__linear__RetrieveEntities,mcp__linear__PostComment,mcp__linear__UpdateIssue")
    ```
 
-   本 skill **不改最上層 issue 的狀態**（交給 Linear automation，見步驟 7），`save_issue` /
-   `list_issue_statuses` **只用於同步 sub-issue 的狀態**。若 Linear MCP 未連線，照樣把歸檔／PR 做完，
+   參數寫法見 `.claude/skills/issue-reader/linear-tools.md`，**呼叫前先讀**；留言與更新都要用 issue 的 UUID，
+   先以 `RetrieveEntities` 取得。
+
+   本 skill **不改最上層 issue 的狀態**（交給 Linear automation，見步驟 7），`UpdateIssue`
+   **只用於同步 sub-issue 的狀態**。若 Linear MCP 未連線，照樣把歸檔／PR 做完，
    僅在報告中註明 comment 與 sub-issue 狀態未寫入。
 
 2. 確認在專案根目錄（`.mcp.json`、`openspec/` 所在），且 `gh auth status` 正常（建 PR 要用）。
@@ -153,18 +156,18 @@ automations 會在 PR 開啟時自動把它轉為 **In Review**，合併後再�
 
 PR 建立後做三件事：
 
-1. 在**每張主 issue** 加一則 comment（`mcp__linear__save_comment`）附上 PR 網址，方便從 Linear 追。
+1. 在**每張主 issue** 加一則 comment（`mcp__linear__PostComment`）附上 PR 網址，方便從 Linear 追。
    **sub-issue 不加 comment。**
 2. **同步 sub-issue 狀態**（交接檔 `sub_issues` 非 `-` 時）：分支名只帶得到最上層那張，automation 不會動到
-   sub-issue，所以這裡用 `mcp__linear__save_issue` 把**每一張 sub-issue** 轉成與最上層相同的
-   **In Review**（團隊無同名狀態時，先 `mcp__linear__list_issue_statuses` 取實際清單挑語意最接近的
+   sub-issue，所以這裡用 `mcp__linear__UpdateIssue` 把**每一張 sub-issue** 轉成與最上層相同的
+   **In Review**（團隊無同名狀態時，先用 `mcp__linear__RetrieveEntities` 讀團隊的狀態清單，挑語意最接近的
    「審查中」類狀態，並在報告中說明）。**只改 `state`，不動 description / assignee / priority 等其他欄位。**
    merge 之後的 Done 不在本 skill 範圍——在報告中提醒 user：automation 只會歸檔最上層那張，
    sub-issue 需自行收尾。
 3. 向 user 回報 **PR 連結** 與 **「已進入 Review 階段」**，並說明：等 user review 並 merge PR 後，
    Linear 會自動把最上層 issue 歸檔。
 
-**嚴禁**：對**主 issue**呼叫 `mcp__linear__save_issue` 改 state，或把任何 issue（含 sub-issue）
+**嚴禁**：對**主 issue**呼叫 `mcp__linear__UpdateIssue` 改 state，或把任何 issue（含 sub-issue）
 切成 **Done**。PR 尚未合併，這些手動狀態操作都會蓋掉 automation 的結果。
 
 ---

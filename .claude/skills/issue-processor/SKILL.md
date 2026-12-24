@@ -28,8 +28,10 @@ description: 依 OpenSpec 提案完成實作：讀交接檔 → 建 <label>/<ISS
 1. **Linear MCP 工具是 deferred**，先載入 schema 才能呼叫：
 
    ```
-   ToolSearch("select:mcp__linear__get_issue,mcp__linear__save_issue")
+   ToolSearch("select:mcp__linear__RetrieveEntities,mcp__linear__UpdateIssue")
    ```
+
+   參數寫法見 `.claude/skills/issue-reader/linear-tools.md`，**呼叫前先讀**。
 
    若 Linear MCP 未連線，**中止並請 user 先執行 `/mcp` → `linear` → `Authenticate`**。
 
@@ -49,7 +51,7 @@ description: 依 OpenSpec 提案完成實作：讀交接檔 → 建 <label>/<ISS
 **交接檔不存在時**（例：change 不是由 `/issue-reader` 產生）：
 
 1. 用 **AskUserQuestion** 問 user 對應的 Linear issue 代號與分支前綴（label 轉小寫）；
-2. 用 `mcp__linear__get_issue` 確認該 issue 是否有 parent 或 sub-issue：**有 parent 就用
+2. 用 `mcp__linear__RetrieveEntities` 確認該 issue 是否有 parent 或 sub-issue：**有 parent 就用
    AskUserQuestion 問 user 要以 parent 還是這張為主 issue**（同 `issue-reader` 步驟 2-1，不要自行決定）；
    有 sub-issue 則把它們填進 `sub_issues`；
 3. 依 `issue-reader` 的格式**補寫一份 `.linear.md`**（`stage: proposed`）後再往下走，
@@ -120,7 +122,8 @@ git switch -c <branch>          # 交接檔的 branch，例：feature/ENG-99-ver
 
 ## 步驟 5：回填實作結果
 
-依 `linear/change_template.md`，用 `mcp__linear__save_issue` 更新 description。
+依 `linear/change_template.md`，先用 `mcp__linear__RetrieveEntities` 讀到目前的完整 description，再用
+`mcp__linear__UpdateIssue` 更新（會取代整份內容，既有段落要一起寫回）。
 **有 sub-issue 時，寫入分兩層**（延續 `issue-reader` 步驟 5 的分層）：
 
 | 落點 | 做什麼 |
