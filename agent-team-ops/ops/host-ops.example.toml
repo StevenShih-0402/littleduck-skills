@@ -26,7 +26,9 @@ read_paths = [
   "/etc/docker/daemon.json",
   "/etc/apt/apt.conf.d/20auto-upgrades",
 ]
-deny_paths = ["/srv/myapp/.env", "/etc/shadow", "~/.ssh"]   # 優先於 read_paths
+# 優先於 read_paths；網關上傳時留下的備份（<檔名>.ldops-bak-…）自動沿用原檔的保護
+# .git 要列入：遠端網址可能帶 token，歷史也可能含已移除的秘密
+deny_paths = ["/srv/myapp/.env", "/srv/myapp/.git", "/etc/shadow", "~/.ssh"]
 # 選填：compose 檔需要、但不在主機 .env 的變數（例：image: ${APP_IMAGE:?}，由 CD 帶入）
 # 鍵是變數名稱，值是 app_dir 內的檔案，檔案內容就是變數值；網關執行 docker compose 時在主機上讀檔帶入
 # compose_env = { APP_IMAGE = "image.txt" }
