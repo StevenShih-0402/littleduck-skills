@@ -52,6 +52,11 @@ def test_is_inside_compares_path_segments(path, base, inside):
         ("/srv/myapp/.env", True),
         ("/srv/myapp/secrets/a.txt", True),
         ("~/.ssh/config", True),
+        ("/srv/myapp/.env.ldops-bak-p-20261229-120000-ab12", True),
+        ("/srv/myapp/.env.ldops-bak-p-20261229-120000-ab12.absent", True),
+        ("/srv/myapp/.env.ldops-tmp.4321", True),
+        ("/srv/myapp/image.txt.ldops-bak-p-20261229-120000-ab12", False),
+        ("/srv/myapp/.env.example", False),
         ("/srv/myapp/image.txt", False),
     ],
 )

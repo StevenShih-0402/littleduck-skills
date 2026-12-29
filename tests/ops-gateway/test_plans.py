@@ -230,6 +230,7 @@ def test_restore_rollback_only_for_file_steps(setup):
         ("deploy/docker-compose.prod.yml", "/etc/ssh/sshd_config"),
         ("deploy/docker-compose.prod.yml", "../other/compose.yml"),
         ("deploy/docker-compose.prod.yml", ".env"),
+        ("deploy/docker-compose.prod.yml", ".env.ldops-bak-p-20261229-120000-ab12"),
         ("deploy/missing.yml", "docker-compose.prod.yml"),
     ],
 )

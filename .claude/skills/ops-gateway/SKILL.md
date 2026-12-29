@@ -109,7 +109,7 @@ why = "首次佈署"
 |--------|------|------|----------|
 | `exec` | `command`（argv） | 依內建規則 | 經 SSH 在 `app_dir` 執行 |
 | `exec` | `script`（專案內路徑）＋ `script_sha256`，選填 `args` | 至少 L2 | 收件與執行時都重算雜湊，不符就拒絕；內容經 stdin 交給 `bash -s` |
-| `put` | `src`、`dest` | L2 | 內容經 stdin 上傳；原檔備份為 `<dest>.ldops-bak-<plan-id>` |
+| `put` | `src`、`dest` | L2 | 內容經 stdin 上傳；原檔備份為 `<dest>.ldops-bak-<plan-id>`。原檔在 `deny_paths` 時，備份與暫存檔同樣不能讀 |
 | `env-push` | —（來源固定為 `<secrets.path>/<主機>.env`） | L2 | 推到主機 `env_file`（權限 600），原檔同樣備份；**輸出只列變數名稱的增減，不含值** |
 
 上表是 `host-ops`。`service-ops` 只有 `exec` 的 `command`，可加 `stdin_secret`：

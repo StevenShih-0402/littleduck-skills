@@ -5,6 +5,13 @@ from collections.abc import Iterable
 from typing import Protocol
 
 
+# 網關在目標檔旁產生的檔案：
+# - 上傳前的備份 <檔名>.ldops-bak-<plan-id>（含 .absent 標記）
+# - 上傳暫存檔 <檔名>.ldops-tmp.<pid>
+BACKUP_MARK = ".ldops-bak-"
+TEMP_MARK = ".ldops-tmp."
+
+
 class HostPaths(Protocol):
     """路徑判斷需要的主機欄位（HostConfig 符合此介面）。"""
 
@@ -26,8 +33,9 @@ def is_inside(path: str, base: str) -> bool:
 
 
 def is_denied_path(app_dir: str, deny_paths: Iterable[str], resolved: str) -> bool:
-    """已正規化的路徑是否落在 deny_paths 內。"""
-    return any(is_inside(resolved, resolve_path(app_dir, d)) for d in deny_paths)
+    """已正規化的路徑是否落在 deny_paths 內；網關為這些檔案產生的備份與暫存檔視同原檔。"""
+    bases = [resolve_path(app_dir, d) for d in deny_paths]
+    return any(is_inside(resolved, b) or resolved.startswith((b + BACKUP_MARK, b + TEMP_MARK)) for b in bases)
 
 
 def resolve_host_path(host: HostPaths, path: str) -> str:

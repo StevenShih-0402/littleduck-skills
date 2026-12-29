@@ -11,6 +11,7 @@ from .approvals import ApprovalError, ApprovalStore
 from .audit import AuditEntry, AuditLog
 from .config import HostConfig, RoleConfig
 from .envfiles import parse_env_names, remote_names_argv, remote_names_from_output
+from .hostpaths import BACKUP_MARK, TEMP_MARK
 from .masking import MASK, Masker
 from .plans import ROLLBACK_NONE, ROLLBACK_RESTORE, Plan, PlanValidator, Step, sha256_file
 from .runners import LocalRunner, RunResult, SshRunner
@@ -19,7 +20,7 @@ from .tiers import Tier
 
 # 上傳：原檔存在就備份為 $2，不存在就留下 $2.absent 標記（回滾時才知道該刪除新檔）；內容經 stdin，先寫暫存檔再 mv
 _UPLOAD_SCRIPT = (
-    'set -eu; dest="$1"; bak="$2"; tmp="$dest.ldops-tmp.$$"; {umask}'
+    'set -eu; dest="$1"; bak="$2"; tmp="$dest{temp_mark}$$"; {umask}'
     'if [ -e "$dest" ]; then cp -p "$dest" "$bak"; rm -f "$bak.absent"; else : > "$bak.absent"; fi; '
     'cat > "$tmp"; {chmod}mv "$tmp" "$dest"'
 )
@@ -98,7 +99,7 @@ class PutStep(StepStrategy):
     def execute(self, step: Step) -> StepOutcome:
         host = self._validator.host(step)
         dest = self._validator.remote_dest(step)
-        script = _UPLOAD_SCRIPT.format(umask=self.umask, chmod=self.chmod)
+        script = _UPLOAD_SCRIPT.format(umask=self.umask, chmod=self.chmod, temp_mark=TEMP_MARK)
         argv = ["sh", "-c", script, "ldops-put", dest, self.backup(dest)]
         result = self.ssh(host).run(argv, stdin_data=self.source(step).read_bytes())
         return StepOutcome(result, argv, self.summarize(step, result, dest))
@@ -111,7 +112,7 @@ class PutStep(StepStrategy):
         return StepOutcome(result, argv, result.output)
 
     def backup(self, dest: str) -> str:
-        return f"{dest}.ldops-bak-{self._plan.plan_id}"
+        return f"{dest}{BACKUP_MARK}{self._plan.plan_id}"
 
     def summarize(self, step: Step, result: RunResult, dest: str) -> str:
         if result.exit_code != 0:
