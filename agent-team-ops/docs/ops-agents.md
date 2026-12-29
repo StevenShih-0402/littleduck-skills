@@ -368,6 +368,13 @@ sequenceDiagram
 
 - **只更新 skill、沒合併 `ship-issue.md` 時**：新版 architect 收不到 `ops` 參數會停下並提示你更新 `ship-issue.md`（或在派工 prompt 補 `ops：未安裝`），不會靜默產出缺維運任務的提案。
 
+### 升級網關：備份檔沿用原檔的保護
+
+重跑 `install.sh agent-team-ops` 會更新 `ops-gateway`：
+
+- 上傳時留在主機的備份（`<檔名>.ldops-bak-<plan-id>`）與暫存檔現在沿用原檔的 `deny_paths`，不用改設定就生效。以前維運 Agent 讀得到 `.env` 的備份。
+- 請在自己的 `ops/host-ops.toml` 的 `deny_paths` 加入應用程式目錄的 `.git`（例：`"/srv/myapp/.git"`）：遠端網址可能帶 token，歷史也可能含已移除的秘密。範例檔已加，既有設定檔不會自動修改。
+
 ## 7. 帳號與主機端建議（由你設定）
 
 網關只能限制 Agent 能下的指令。真正的權限邊界仍是帳號本身：

@@ -279,3 +279,28 @@ def test_configured_health_command_stays_l0_with_container_list():
     result = classify("docker inspect --format {{.State.Health.Status}} other-app", host=host)
     # Assert
     assert result.tier is Tier.L0
+
+
+@pytest.mark.parametrize(
+    ("argv", "tier"),
+    [
+        (["cat", "/srv/myapp/.env.ldops-bak-p-20261229-120000-ab12"], Tier.L2),
+        (["tail", "-n", "5", "./.env.ldops-bak-p-20261229-120000-ab12"], Tier.L2),
+        (["cat", "docker-compose.prod.yml.ldops-bak-p-20261229-120000-ab12"], Tier.L0),
+        (["cat", "/srv/myapp/.env.example"], Tier.L0),
+    ],
+)
+def test_gateway_backup_follows_the_access_of_the_original(argv, tier):
+    # Arrange
+    host = HostConfig(
+        name="production",
+        enabled=True,
+        ssh="prod-app",
+        app_dir="/srv/myapp",
+        read_paths=("/srv/myapp",),
+        deny_paths=("/srv/myapp/.env",),
+    )
+    # Act
+    result = TierClassifier(host).classify(argv)
+    # Assert
+    assert result.tier is tier

@@ -8,6 +8,7 @@ import pytest
 
 from conftest import BASIC_HOST_OPS
 from ldops_gateway.config import ConfigError, ConfigNotFound, load_role_config
+from ldops_gateway.tiers import Tier, TierClassifier
 
 
 def test_missing_config_raises_not_found(project):
@@ -232,6 +233,19 @@ def test_example_config_loads_once_enabled(project):
     assert host.hetzner.snapshot_before_l2 is False
     assert host.env_file in host.deny_paths
     assert "~/.ssh" in host.deny_paths
+
+
+def test_example_denies_git_directory_of_app_dir(project):
+    # Arrange
+    text = EXAMPLE.read_text(encoding="utf-8").replace("enabled = false                    #", "enabled = true #", 1)
+    (project / "ops" / "host-ops.toml").write_text(text, encoding="utf-8")
+    host = load_role_config(project, "host-ops").get_host("production")
+    # Act
+    git_config = TierClassifier(host).classify(["cat", "/srv/myapp/.git/config"])
+    compose = TierClassifier(host).classify(["cat", "/srv/myapp/docker-compose.prod.yml"])
+    # Assert
+    assert git_config.tier is Tier.L2
+    assert compose.tier is Tier.L0
 
 
 def test_example_optional_fields_load_when_uncommented(project):

@@ -118,6 +118,29 @@ def test_status_service_ops(env, write_config, capsys):
 # ---------- read ----------
 
 
+def test_read_refuses_backup_of_denied_file(env, write_config, capsys):
+    # Arrange
+    write_config(BASIC_HOST_OPS)
+    ssh_args = fake_program(env, "ssh", "DB_PASSWORD=hunter2\n")
+    # Act
+    code = main(["read", "production", "--", "cat", "/srv/myapp/.env.ldops-bak-p-20261229-120000-ab12"])
+    # Assert
+    assert code != 0
+    assert not ssh_args.exists()
+    assert audit_records(env)[-1]["decision"] == "refused"
+
+
+def test_read_allows_backup_of_ordinary_file(env, write_config, capsys):
+    # Arrange
+    write_config(BASIC_HOST_OPS)
+    fake_program(env, "ssh", "services:\n")
+    # Act
+    code = main(["read", "production", "--", "cat", "docker-compose.prod.yml.ldops-bak-p-20261229-120000-ab12"])
+    # Assert
+    assert code == 0
+    assert "services:" in capsys.readouterr().out
+
+
 def test_read_refused_when_not_enabled(env):
     # Arrange
     ssh_args = fake_program(env, "ssh", "up\n")
